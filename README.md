@@ -7,8 +7,11 @@ The app is in Czech and called **Kebábkův date picker**.
 ## What works now
 
 - **Create a couple** and send the link (or the 8-character code) to the other person.
-- **Your pair and groups**: the home page lists the couple(s), friend groups and double dates you've joined in this
-  browser, with the next agreed date and how many proposals wait for your answer.
+- **Accounts**: everyone signs up once with a name, a login and a password (signing up needs the invite code).
+  Your pairs and groups follow your account to every device.
+- **Your pairs and groups**: there is no home page. The app opens the space you had open last (or your first
+  one). The avatar menu in the corner switches between your couples, groups and double dates, and *Přidat pár
+  nebo skupinu* creates a new one or joins one with a code. A new account with no space starts on that screen.
 - **Friend groups**: on the home page pick *Skupina přátel* instead of *Pár* (optional name, up to 8 people).
   Everything works as for a couple, but decisions go by majority: an idea is a match when more than half want it,
   and a proposed date is set once more than half say yes (a couple still needs both, since that is the majority
@@ -52,115 +55,131 @@ original file is kept as `data/db.before-calendar.json`.
 
 ## Run it
 
-Needs Node.js 22 or newer. There are no dependencies to install.
+Needs Node.js 22.13 or newer (for the built-in `node:sqlite`). There are no dependencies to install.
 
 ```sh
-npm start        # http://localhost:3000
-npm run dev      # restarts on file changes
+cp .env.example .env   # set INVITE_CODE
+npm start              # http://localhost:3000
+npm run dev            # restarts on file changes, dev menu on
 npm test
 ```
 
-Settings, via environment variables:
+Settings, via environment variables (or `.env`; `.env.local` wins over it, for your own computer):
 
-| Variable    | Default         | Meaning                          |
-| ----------- | --------------- | -------------------------------- |
-| `PORT`      | `3000`          | Port to listen on                |
-| `DATA_FILE` | `data/db.json`  | Where couples and schedules live |
+| Variable            | Default                 | Meaning                                              |
+| ------------------- | ----------------------- | ---------------------------------------------------- |
+| `PORT`              | `3000`                  | Port to listen on                                    |
+| `DATA_DIR`          | `data`                  | Folder for the database                              |
+| `DATABASE_FILE`     | `$DATA_DIR/datepicker.db` | The SQLite file                                    |
+| `DATA_FILE`         | `$DATA_DIR/db.json`     | The old JSON file, imported once into an empty database |
+| `INVITE_CODE`       | (none)                  | What signing up asks for (`APP_PASSWORD` still works) |
+| `ALLOW_OPEN_SIGNUP` | (none)                  | `1` lets the app start without an invite code        |
+| `TRUST_PROXY`       | (none)                  | `1` behind a reverse proxy or tunnel you control     |
 
 `data/` is git-ignored because it holds people's names and schedules.
 
-### Password
+### Docker
 
-The whole app sits behind one shared password. Copy `.env.example` to `.env` (git-ignored, never commit it) and
-set `APP_PASSWORD`; the server reads `.env` on start and warns when no password is set. Without the password
-every address shows a login page instead, and the API answers 401. Nothing else goes out before the password:
-the login page is one self-contained response (its style and script inline, allowed by their exact hashes; no
-stylesheet, script file, icon or web font is loaded), kept in `src/login-page.html` so it is never served as a file. After logging in, the browser keeps a cookie
-for 180 days (it holds a signature derived from the password, not the password); changing the password logs
-everyone out. Ten wrong tries from one address lock it out for 15 minutes. Use it over `https` when the app is
-reachable from the internet, so the password and cookie are not sent in the clear.
+```sh
+cp .env.example .env              # set INVITE_CODE, and TRUST_PROXY=1 behind a proxy
+docker compose up -d --build      # http://127.0.0.1:3000 on the server
+```
+
+The image is `node:26-alpine` with the app copied in, running as the unprivileged `node` user. The database
+lives in the `data` volume, so rebuilding or updating the container keeps it. The port is bound to `127.0.0.1`
+only: put a reverse proxy with https (Caddy, nginx) or a tunnel in front, and set `TRUST_PROXY=1`.
+
+Moving the old data in: copy `data/db.json` into the volume before the first start (or into an empty database),
+and it is imported once; the JSON file stays there as a backup.
+
+```sh
+docker compose create
+docker compose cp data/db.json app:/data/db.json
+docker compose up -d
+```
+
+Backup (a consistent copy while the app runs):
+
+```sh
+docker compose exec app node src/backup.js      # writes /data/backup.db
+docker compose cp app:/data/backup.db ./backup.db
+```
+
+### Accounts
+
+Every address shows a login page until you log in, and the API answers 401. The login page is one
+self-contained response (its style and script inline, allowed by their exact hashes; nothing else is loaded),
+kept in `src/login-page.html` so it is never served as a file.
+
+- **Signing up** asks for a name (what the others see), a login (3 to 32 characters: lowercase letters, digits,
+  `.`, `_`, `-`), a password (8 characters or more) and the invite code. Passwords are stored as salted scrypt
+  hashes only.
+- **Sessions**: each login gets its own random cookie for 180 days (`HttpOnly`, `SameSite=Lax`, `Secure` over
+  https). The server keeps only a hash of it, so logging out ends that session for good.
+- **Login limit**: ten wrong logins or invite codes per address lock it out for 15 minutes.
+- **Who you are** in each couple or group is kept on the server (the `memberships` table), so every device you
+  log in on is you. A double date knows you through your couple.
+- **From before accounts**: the browser used to keep a secret key per person. The first time you log in on a
+  browser that has them, those people move into your account and the browser forgets the keys. An old personal
+  link (`#/p/CODE/klic/…`) does the same on any device.
+
+Behind a reverse proxy or tunnel, set `TRUST_PROXY=1`: the visitor's address (for the login limit) and `https`
+(for the `Secure` cookie and HSTS) then come from `X-Forwarded-For` and `X-Forwarded-Proto`. Leave it off
+otherwise, because anyone can send those headers.
 
 ## How it's built
 
 - `server.js` starts the server; `src/app.js` is the JSON API, static file serving, input validation and the
   Content Security Policy. Only the fonts (Instrument Sans, DM Mono) come from Google Fonts.
+- `src/auth.js` is signing up, logging in and sessions; `src/store.js` is the SQLite database (`node:sqlite`).
+  Each couple, group and double date is one row of JSON (kept in memory, written on every change); accounts,
+  sessions and memberships are tables.
+- Because the spaces live in memory, **run exactly one server process per database file**. A second copy (two
+  containers, `replicas: 2`, a cluster) would keep its own stale copy and overwrite the other's changes. One
+  process comfortably holds a few hundred spaces; past that, spaces would need to be read from SQLite per request.
 - `public/index.html`, `public/app.js` and `public/styles.css` are the app, written in plain JavaScript with no
-  build step. Its first screen is where you create a couple or join one with a code.
-- `public/planner.js` is the scheduling logic (shared by the browser and the tests).
-
-There are no accounts: anyone with a couple's link (and the password) can see and edit it, so treat the link
-like a password. See [Security](#security) for what that means in practice.
+  build step. `app.js` only starts it; each part of the page is a module in `public/ui/`: `core.js` (state,
+  elements, the API, toasts), `pages.js` (moving between pages, the landing page), `who.js`, `shell.js` (top bar,
+  tabs, invites), `schedule.js` (your week and saving it), `calendar.js`, `ideas.js` (swipe deck, matches) and
+  `plans.js`. A new file there also goes in the service worker's list (`public/sw.js`).
+- `public/planner.js` (scheduling), `public/ideas.js` (ideas and plans) and `public/spaces.js` (couple, group,
+  double date) hold no DOM code and are shared by the browser, the server and the tests.
 
 ## Security
 
-This app is built for a few people who trust each other, behind one shared password. It has no user accounts.
-A security review of commit `234bf0f` (code reading only; the issues were not reproduced by running an attack)
-found no critical problems, two medium ones and a few smaller ones. They are listed below so they can be fixed
-or knowingly accepted. None of them can be used without the shared password.
+This app is built for a few people who trust each other: only people with the invite code can sign up.
+A security review of commit `234bf0f` found two medium and several low problems; all of them are fixed (see the
+git log after `a544b1d`).
 
 ### What is protected
 
-- **Password gate**: before the password, the server sends only the self-contained login page; every other
-  address returns that same page and every API call returns 401. Password and session checks take the same time
-  whether they match or not.
+- **Login gate**: before logging in, the server sends only the self-contained login page; every other address
+  returns that same page and every API call returns 401. A wrong login takes as long for an unknown name as for
+  a wrong password.
+- **Login limit**: ten wrong tries per address per 15 minutes, counted before the request is read, so guesses sent
+  all at once are limited too. Behind a trusted proxy (`TRUST_PROXY=1`), each visitor is counted separately.
+- **Who you are**: every change made as a person needs the session of the account that is that person.
+- **Private couples**: reading a couple, group or double date needs to be one of its people. Anyone else signed
+  in sees only what joining needs (names, and whether there is room). Calendar files open through a signed link
+  that works for five minutes, because the phone's calendar opens it without the cookie.
+- **Double dates**: they never send the couples' own codes, so one couple can't reach the other's page. Only
+  someone of a couple can start or join a double date for it.
 - **Content Security Policy**: strict, with no inline code in the app; the login page's inline style and script
-  are allowed only by their exact hashes.
+  are allowed only by their exact hashes. HSTS is sent over `https`.
 - **Static files**: dotfiles, dot-folders and path traversal are refused.
-- **Input**: names, notes, ideas and titles are length-limited and cleaned; couple lookups use own properties
-  only, so names like `__proto__` find nothing.
+- **Input**: JSON endpoints take only JSON; names, notes, ideas and titles are length-limited and cleaned; couple
+  lookups use own properties only, so names like `__proto__` find nothing.
+- **Limits**: 30 new couples, groups or double dates per address per hour; one double date per couple at a time.
 - **No XSS found**: the frontend builds pages from plain text (`textContent` and DOM nodes) and never inserts
   HTML. Text in the `.ics` calendar export is escaped.
 - **Codes**: couple, group and double-date codes are random (8 characters from a 32-letter alphabet).
-- **Secrets**: the password lives only in `.env`, which git ignores; the git history contains no secrets (the
-  only password in the repository is a made-up one in a test).
+- **Secrets**: the invite code lives only in `.env`, which git ignores; the git history contains no secrets (the
+  only codes and passwords in the repository are made-up ones in tests).
 
-### Known risks
+### What is still by design
 
-**Medium: joining a double date reveals the other couple's private code.** A double date's data includes
-`links` (both couples' codes) and a `from` code on every member (`syncDouble` and `out()` in `src/app.js`). So
-once couples A and B share a double date, A can read B's code, open B's own page with B's private ideas, votes
-and plans, act there as B's members (see the next risk), and keep that access for good.
-*Fix:* never send `links` or `from` to the browser. Give the double date its own member ids, or an opaque
-identifier per linked couple, and resolve them to the real couples on the server only.
-
-**Medium: nothing proves which member you are.** Editing a schedule, voting, proposing, accepting or deleting
-plans and deleting ideas only check the `memberId` sent with the request (`memberOf`). Every member's id is in
-the couple data that anyone with the couple's code gets. So anyone with the code (and the shared password) can
-act as any member: accept a date for the partner, or rewrite the partner's week.
-*Fix:* when someone joins, give them a secret token, keep it in their browser, and check it on every action.
-The public member id can stay as it is.
-
-**Low: the login attempt limit can be bypassed.** In `createGate`, the "10 wrong tries" check runs before the
-request body is read, and a failure is counted only afterwards, so many guesses sent at once all pass the check
-before any is counted. Behind a reverse proxy or tunnel every visitor has the proxy's IP address, so ten wrong
-guesses would lock everyone out for 15 minutes.
-*Fix:* count the attempt before reading the body; behind a proxy, take the client IP from the proxy's header
-(and only from a proxy you trust).
-
-**Low: everyone shares one login cookie that never changes.** The session cookie is derived from the password
-alone, so every user has the same one. Logging out only deletes it from that browser; a stolen cookie keeps
-working until the password changes.
-*Fix:* issue a random session id per login, keep it on the server, and delete it on logout.
-
-**Low: no password by default.** With `APP_PASSWORD` empty or missing, the whole app is open; the server only
-prints a warning. Always set it when the app is reachable from outside your computer.
-*Fix:* refuse to start without a password unless a setting explicitly allows it.
-
-**Low: no limits on creating data.** A signed-in user can create any number of couples, groups and double dates,
-and each double date adds an entry to an unbounded list on the couple (`linkCouple`). The data file is kept in
-memory and rewritten in full, so this can grow it without bound.
-*Fix:* cap creations per client and time window, and cap the number of double dates per couple.
-
-**Minor:**
-- The `Secure` cookie flag trusts the client's `X-Forwarded-Proto` header. *Fix:* trust it only from a known
-  proxy, or set `Secure` from configuration.
-- No `Strict-Transport-Security` (HSTS) header. *Fix:* send it when the app runs behind `https`.
-- JSON endpoints don't check `Content-Type`; this is safe today only because the cookie is `SameSite=Lax`.
-  *Fix:* reject non-JSON bodies on JSON endpoints.
-
-### Until these are fixed
-
-- Share a couple's, group's or double date's link only with people you would trust with everything in it.
-- Use double dates only with a couple you trust: they can reach your couple's own page.
-- Set `APP_PASSWORD`, and use `https` (for example a tunnel) whenever the app is reachable from outside your home
-  network.
+- Anyone signed in with a couple's or group's link can join while there is room, and then sees everything in
+  it. A full couple can't be joined. Share links only with the people they are for.
+- There is no password reset yet: someone who forgets theirs needs a new account (and the server owner to move
+  their membership in the database).
+- Use `https` (a reverse proxy or a tunnel) whenever the app is reachable from outside your home network.

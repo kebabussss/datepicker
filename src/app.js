@@ -1,13 +1,16 @@
-import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { migrateData } from './migrate.js';
+import { createAuth } from './auth.js';
 import { calendarFile } from './ics.js';
 import {
-  ACCEPTED, DECLINED, MAX_IDEA, MAX_IDEAS, MAX_PLANS, NO, PROPOSED, YES, cleanIdea, hasIdea, isStarterId, matchesOf, planStatusFor,
+  ACCEPTED, DECLINED, MAX_IDEA, MAX_IDEAS, MAX_PLANS, NO, PROPOSED, YES, allIdeas, cleanIdea, hasIdea, isStarterId, matchesOf, planStatusFor,
 } from '../public/ideas.js';
+import { emptySchedule } from '../public/planner.js';
+import { COUPLE, DOUBLE, GROUP, MAX_MEMBERS, kindOf } from '../public/spaces.js';
+
+export { createStore } from './store.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -17,6 +20,12 @@ const MAX_BODY_BYTES = 256 * 1024;
 const MAX_NAME = 40;
 const MAX_NOTE = 140;
 const KEEP_PAST_DAYS = 30;
+const CREATE_WINDOW_MS = 60 * 60_000;
+const MAX_CREATES = 30; // new couples, groups and double dates per address per hour
+const MAX_DOUBLES = 1; // one double date at a time; leave it to start another
+const HSTS = 'max-age=15552000'; // 180 days
+const LINK_MS = 5 * 60_000; // how long a calendar file link works
+const APP_PAGES = /^\/(p\/[A-Za-z0-9]+|novy)\/?$/;
 
 const MAX_WEEKLY = 100;
 const MAX_DAYS = 400;
@@ -34,6 +43,7 @@ const CONTENT_TYPES = {
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json',
+  '.png': 'image/png',
 };
 
 // Everything comes from this server except the fonts (Instrument Sans, DM Mono from Google Fonts).
@@ -58,70 +68,31 @@ class HttpError extends Error {
   }
 }
 
-/** In-memory data with debounced, atomic writes to a JSON file (or no file at all, for tests). */
-export async function createStore(file) {
-  let data = { couples: {} };
-  let raw = null;
-  if (file) {
-    try {
-      raw = await readFile(file, 'utf8');
-      data = JSON.parse(raw);
-    } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
-    }
-  }
-
-  let timer = null;
-  let writing = Promise.resolve();
-
-  async function flush() {
-    await mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp`;
-    await writeFile(tmp, JSON.stringify(data));
-    await rename(tmp, file);
-  }
-
-  // Schedules saved by the first version (hour slots) are converted to time ranges once; the old file
-  // is kept next to the new one.
-  const converted = migrateData(data);
-  if (converted && file) {
-    const backup = file.replace(/\.json$/, '') + '.before-calendar.json';
-    await writeFile(backup, raw, { flag: 'wx' }).catch((err) => {
-      if (err.code !== 'EEXIST') throw err;
-    });
-    await flush();
-    console.log(`Převedeno ${converted} rozvrhů na nový formát (záloha: ${path.basename(backup)}).`);
-  }
-
-  return {
-    data,
-    save() {
-      if (!file) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        writing = writing.then(flush).catch((err) => console.error('Uložení dat selhalo:', err));
-      }, 200);
-    },
-    async close() {
-      clearTimeout(timer);
-      if (!file) return;
-      await writing;
-      await flush();
-    },
-  };
-}
-
-/** `password`: when set, everything but the login page needs it (see the gate below). */
-export function createApp(store, { password = null } = {}) {
-  const gate = createGate(password);
+/**
+ * `inviteCode`: what signing up asks for; null leaves signing up open (tests).
+ * `trustProxy`: the app runs behind a reverse proxy or tunnel that sets X-Forwarded-For and X-Forwarded-Proto;
+ * only then are those headers believed (anyone can send them).
+ */
+export function createApp(store, { inviteCode = null, trustProxy = false, devTools = false } = {}) {
+  const gate = createAuth(store, { inviteCode, trustProxy }, {
+    HttpError, sendJson, readForm, isHttps, clientIp, createLimiter, parseCookies,
+    spacesOf: (req) => spacesOf(req, store),
+    claim: (req, c) => claimWithKey(req, store, c),
+  });
+  const creates = createLimiter(MAX_CREATES, CREATE_WINDOW_MS);
   return async function handle(req, res) {
     try {
+      if (isHttps(req, trustProxy)) res.setHeader('Strict-Transport-Security', HSTS);
       const url = new URL(req.url, 'http://localhost');
-      if (await gate(req, res, url)) return; // answered: the login page, a login, or a refusal
-      if (url.pathname.startsWith('/api/')) {
-        await handleApi(req, res, url, store);
+      if (await gate(req, res, url)) return; // answered: the login page, an account endpoint, or a refusal
+      if (url.pathname === '/api/dev' || url.pathname.startsWith('/api/dev/')) {
+        if (!devTools) throw new HttpError(404, 'Nenalezeno.');
+        await handleDev(req, res, url, store);
+      } else if (url.pathname.startsWith('/api/')) {
+        await handleApi(req, res, url, store, () => creates(clientIp(req, trustProxy)));
       } else if (req.method === 'GET' || req.method === 'HEAD') {
-        await serveStatic(req, res, url.pathname);
+        // the app's own addresses (a space, adding one) are all the same page; app.js reads the address
+        await serveStatic(req, res, APP_PAGES.test(url.pathname) ? '/index.html' : url.pathname);
       } else {
         throw new HttpError(405, 'Tahle metoda tu není povolená.');
       }
@@ -133,115 +104,36 @@ export function createApp(store, { password = null } = {}) {
   };
 }
 
-// ---------------------------------------------------------------- password gate
-
-const SESSION_COOKIE = 'kdp_session';
-const SESSION_DAYS = 180;
-const LOGIN_WINDOW_MS = 15 * 60_000;
-const LOGIN_MAX_FAILS = 10;
-
 /**
- * The login page is the only thing anyone gets without the password, and it is one self-contained response:
- * its style and script are inline, allowed by their exact hashes, with no fonts, files or other sites.
- * It lives in src/, so it is never served as a file.
+ * Counts tries per address within a window: calling it counts one and says whether that one is still allowed.
+ * `reset(key)` forgets an address. Old entries are dropped as it goes, so the map stays small.
  */
-const LOGIN_PAGE = (() => {
-  // Browsers turn CRLF into LF before hashing inline code, and a Windows checkout gives the file CRLF:
-  // serve and hash LF, or the hashes never match and the page loses its style and script.
-  const html = readFileSync(new URL('./login-page.html', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
-  const hash = (tag) => {
-    const body = html.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))[1];
-    return `'sha256-${createHash('sha256').update(body).digest('base64')}'`;
-  };
-  const csp = [
-    "default-src 'none'",
-    `style-src ${hash('style')}`,
-    `script-src ${hash('script')}`,
-    'img-src data:',
-    "connect-src 'self'",
-    "form-action 'self'",
-    "base-uri 'none'",
-    "frame-ancestors 'none'",
-  ].join('; ');
-  return { html, csp };
-})();
-
-function sendLoginPage(req, res) {
-  res.writeHead(200, {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': LOGIN_PAGE.csp,
-  });
-  res.end(req.method === 'HEAD' ? undefined : LOGIN_PAGE.html);
-}
-
-/**
- * Everything behind one shared password. A correct password sets a cookie holding a signature derived from
- * the password (never the password itself), so it survives restarts, and changing the password logs everyone out.
- * Returns a handler that answers the request itself (true) or lets it through (false).
- */
-function createGate(password) {
-  if (!password) {
-    return async (req, res, url) => {
-      if (url.pathname !== '/api/auth') return false;
-      sendJson(res, 200, { protected: false });
-      return true;
-    };
-  }
-  const session = createHmac('sha256', password).update('kebabkuv-date-picker:session:v1').digest('base64url');
-  const digest = (value) => createHash('sha256').update(String(value)).digest();
-  const fails = new Map(); // ip -> { count, since }
-
-  const signedIn = (req) => {
-    const value = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-    return Boolean(value) && timingSafeEqual(digest(value), digest(session));
-  };
-  const cookie = (req, value, maxAge) => {
-    const https = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
-    return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${https ? '; Secure' : ''}`;
-  };
-
-  return async (req, res, url) => {
-    const { pathname } = url;
-    if (pathname === '/login' && req.method === 'POST') {
-      const ip = req.socket.remoteAddress ?? '';
-      const record = fails.get(ip);
-      if (record && Date.now() - record.since > LOGIN_WINDOW_MS) fails.delete(ip);
-      if ((fails.get(ip)?.count ?? 0) >= LOGIN_MAX_FAILS) throw new HttpError(429, 'Moc pokusů. Zkus to znovu za čtvrt hodiny.');
-      const { password: given } = await readForm(req);
-      const wantsJson = (req.headers.accept ?? '').includes('application/json');
-      if (typeof given !== 'string' || !timingSafeEqual(digest(given), digest(password))) {
-        const now = fails.get(ip) ?? { count: 0, since: Date.now() };
-        now.count += 1;
-        fails.set(ip, now);
-        if (wantsJson) throw new HttpError(401, 'Špatné heslo.');
-        redirect(res, '/');
-        return true;
-      }
-      fails.delete(ip);
-      const headers = { 'Set-Cookie': cookie(req, session, SESSION_DAYS * 86_400) };
-      if (wantsJson) sendJson(res, 200, { ok: true }, headers);
-      else redirect(res, '/', headers);
-      return true;
-    }
-    if (pathname === '/logout' && req.method === 'POST') {
-      redirect(res, '/', { 'Set-Cookie': cookie(req, '', 0) });
-      return true;
-    }
-    if (signedIn(req)) {
-      if (pathname !== '/api/auth' || req.method !== 'GET') return false;
-      sendJson(res, 200, { protected: true });
-      return true;
-    }
-    // not signed in: nothing of the app goes out. Data requests get a bare 401, any other address the login page
-    // (the same page whatever was asked for, so nothing tells which files exist; the link and its #/p/CODE stay)
-    const reading = req.method === 'GET' || req.method === 'HEAD';
-    if (pathname.startsWith('/api/') || !reading) throw new HttpError(401, 'Nejdřív zadej heslo.');
-    sendLoginPage(req, res);
+function createLimiter(max, windowMs) {
+  const seen = new Map(); // key -> { count, since }
+  const allow = (key) => {
+    const now = Date.now();
+    if (seen.size > 10_000) for (const [k, r] of seen) if (now - r.since > windowMs) seen.delete(k);
+    let record = seen.get(key);
+    if (!record || now - record.since > windowMs) seen.set(key, (record = { count: 0, since: now }));
+    if (record.count >= max) return false;
+    record.count += 1;
     return true;
   };
+  allow.reset = (key) => seen.delete(key);
+  return allow;
+}
+
+/** The visitor's address: the socket's, or behind a trusted proxy the one it adds last to X-Forwarded-For. */
+function clientIp(req, trustProxy) {
+  if (trustProxy) {
+    const hops = String(req.headers['x-forwarded-for'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (hops.length) return hops.at(-1);
+  }
+  return req.socket.remoteAddress ?? '';
+}
+
+function isHttps(req, trustProxy) {
+  return Boolean(req.socket.encrypted) || (trustProxy && req.headers['x-forwarded-proto'] === 'https');
 }
 
 function parseCookies(header = '') {
@@ -267,37 +159,41 @@ async function readForm(req) {
   return Object.fromEntries(new URLSearchParams(raw));
 }
 
-async function handleApi(req, res, url, store) {
+/**
+ * A list of endpoints, each a method and a path pattern like 'members/:id/schedule'. `match` finds the one a request
+ * asks for, with the `:name` parts filled in from the path (raw, as they came).
+ */
+function createRouter() {
+  const routes = [];
+  return {
+    add(method, pattern, handler) {
+      routes.push({ method, segments: pattern ? pattern.split('/') : [], handler });
+    },
+    match(method, parts) {
+      for (const r of routes) {
+        if (r.method !== method || r.segments.length !== parts.length) continue;
+        const params = {};
+        const fits = r.segments.every((seg, i) => {
+          if (seg.startsWith(':')) params[seg.slice(1)] = parts[i];
+          return seg.startsWith(':') || seg === parts[i];
+        });
+        if (fits) return { handler: r.handler, params };
+      }
+      return null;
+    },
+  };
+}
+
+async function handleApi(req, res, url, store, mayCreate = () => true) {
   const parts = url.pathname.split('/').filter(Boolean); // ['api', 'couples', code, 'members', id, 'schedule']
   const { couples } = store.data;
   if (parts[1] !== 'couples') throw new HttpError(404, 'Nenalezeno.');
+  const out = (c) => publicSpace(c, couples, store, req);
 
-  // what the browser gets: a double date carries its people's schedules from their own couples
-  const out = (c) => (c.kind === DOUBLE ? { ...c, schedules: doubleSchedules(c, couples) } : c);
-
-  // POST /api/couples  { name, kind?: 'couple' | 'group', title? }  or  { kind: 'double', from: coupleCode }
   if (parts.length === 2) {
     if (req.method !== 'POST') throw new HttpError(405, 'Tahle metoda tu není povolená.');
-    const body = await readJson(req);
-    const kind = body.kind ?? COUPLE;
-    const base = { code: newCode(couples), createdAt: new Date().toISOString(), members: [], schedules: {}, ideas: [], votes: {}, plans: [] };
-    if (kind === DOUBLE) {
-      const from = coupleByCode(couples, body.from);
-      if (!from || kindOf(from) !== COUPLE) throw new HttpError(404, 'Váš pár jsme nenašli.');
-      const double = { ...base, kind: DOUBLE, links: [from.code] };
-      delete double.schedules; // the schedules stay in the couples
-      linkCouple(double, from, couples);
-      syncDouble(double, couples);
-      couples[double.code] = double;
-      store.save();
-      return sendJson(res, 201, { couple: out(double) });
-    }
-    if (kind !== COUPLE && kind !== GROUP) throw new HttpError(400, 'Neznámý druh.');
-    const couple = kind === GROUP ? { ...base, kind: GROUP, title: cleanTitle(body.title) } : base;
-    const member = addMember(couple, body.name);
-    couples[couple.code] = couple;
-    store.save();
-    return sendJson(res, 201, { couple, memberId: member.id });
+    if (!mayCreate()) throw new HttpError(429, 'Vytvořil(a) jsi toho teď moc. Zkus to znovu za hodinu.');
+    return createSpace({ req, res, store, couples, out });
   }
 
   const code = String(parts[2]).toUpperCase();
@@ -305,177 +201,491 @@ async function handleApi(req, res, url, store) {
   if (!couple) throw new HttpError(404, 'Tenhle pár neexistuje. Zkontroluj kód nebo odkaz.');
   if (couple.kind === DOUBLE) syncDouble(couple, couples);
 
-  // GET /api/couples/:code
-  if (parts.length === 3 && req.method === 'GET') {
-    return sendJson(res, 200, { couple: out(couple) });
-  }
-
-  // POST /api/couples/:code/members  { name }
-  if (parts.length === 4 && parts[3] === 'members' && req.method === 'POST') {
-    if (couple.kind === DOUBLE) throw new HttpError(409, 'Do dvojitého rande se přidává celý pár, ne jednotlivci.');
-    const max = MAX_MEMBERS[kindOf(couple)];
-    if (couple.members.length >= max) {
-      throw new HttpError(409, kindOf(couple) === GROUP ? `Skupina už je plná (${max} lidí).` : 'Tenhle pár už má oba členy.');
-    }
-    const body = await readJson(req);
-    const member = addMember(couple, body.name);
-    settlePlans(couple);
-    store.save();
-    return sendJson(res, 201, { couple, memberId: member.id });
-  }
-
-  // POST /api/couples/:code/couples  { code }: the second couple joins a double date
-  if (parts.length === 4 && parts[3] === 'couples' && req.method === 'POST') {
-    if (couple.kind !== DOUBLE) throw new HttpError(404, 'Nenalezeno.');
-    const other = coupleByCode(couples, (await readJson(req)).code);
-    if (!other || kindOf(other) !== COUPLE) throw new HttpError(404, 'Takový pár neexistuje. Zkontroluj kód.');
-    if (couple.links.includes(other.code)) throw new HttpError(409, 'Tenhle pár už tu je.');
-    if (couple.links.length >= 2) throw new HttpError(409, 'Dvojité rande už má oba páry.');
-    couple.links.push(other.code);
-    linkCouple(couple, other, couples);
-    syncDouble(couple, couples);
-    settlePlans(couple);
-    store.save();
-    return sendJson(res, 200, { couple: out(couple) });
-  }
-
-  // PUT /api/couples/:code/members/:id/schedule  { slots, weekly, notes }
-  if (parts.length === 6 && parts[3] === 'members' && parts[5] === 'schedule' && req.method === 'PUT') {
-    const member = couple.members.find((m) => m.id === parts[4]);
-    if (!member) throw new HttpError(404, 'Tahle osoba v páru není.');
-    // in a double date, a week is still one's own: it is saved in one's couple
-    const home = couple.kind === DOUBLE ? couples[member.from] : couple;
-    home.schedules[member.id] = validateSchedule(await readJson(req));
-    store.save();
-    return sendJson(res, 200, { schedule: home.schedules[member.id] });
-  }
-
-  // POST /api/couples/:code/ideas  { memberId, text }: the author wants it, so it counts as their "yes"
-  if (parts.length === 4 && parts[3] === 'ideas' && req.method === 'POST') {
-    const body = await readJson(req);
-    const member = memberOf(couple, body.memberId);
-    const text = cleanIdea(body.text);
-    if (!text) throw new HttpError(400, 'Napiš nějaký nápad na rande.');
-    if (text.length > MAX_IDEA) throw new HttpError(400, `Nápad může mít nejvýš ${MAX_IDEA} znaků.`);
-    ensureIdeas(couple);
-    if (hasIdea(couple, text)) throw new HttpError(409, 'Tenhle nápad už tu je.');
-    if (couple.ideas.length >= MAX_IDEAS) throw new HttpError(413, 'Nápadů je už moc. Nějaké smaž.');
-    const idea = { id: randomUUID(), text, by: member.id, at: new Date().toISOString() };
-    couple.ideas.push(idea);
-    setVote(couple, member.id, idea.id, YES);
-    store.save();
-    return sendJson(res, 201, { idea, couple: out(couple) });
-  }
-
-  // DELETE /api/couples/:code/ideas/:id  { memberId }: only whoever added it
-  if (parts.length === 5 && parts[3] === 'ideas' && req.method === 'DELETE') {
-    const member = memberOf(couple, (await readJson(req)).memberId);
-    ensureIdeas(couple);
-    const idea = couple.ideas.find((i) => i.id === parts[4]);
-    if (!idea) throw new HttpError(404, 'Tenhle nápad už tu není.');
-    if (idea.by !== member.id) throw new HttpError(403, 'Smazat ho může jen ten, kdo ho přidal.');
-    couple.ideas = couple.ideas.filter((i) => i !== idea);
-    for (const votes of Object.values(couple.votes)) delete votes[idea.id];
-    store.save();
-    return sendJson(res, 200, { couple: out(couple) });
-  }
-
-  // POST /api/couples/:code/plans  { memberId, ideaId, date, time?, replaces? }: propose a matched idea for a date;
-  // `replaces` answers the partner's proposal with another date
-  if (parts.length === 4 && parts[3] === 'plans' && req.method === 'POST') {
-    const body = await readJson(req);
-    const member = memberOf(couple, body.memberId);
-    ensureIdeas(couple);
-    const idea = matchesOf(couple).find((i) => i.id === body.ideaId);
-    if (!idea) throw new HttpError(409, 'Tenhle nápad zatím nechce většina.');
-    if (typeof body.date !== 'string' || !DATE_KEY.test(body.date)) throw new HttpError(400, 'Vyber den.');
-    if (body.date < dayKeyFromNow(-1)) throw new HttpError(400, 'Tenhle den už byl.');
-    const time = body.time ?? null;
-    if (time !== null && (!Number.isInteger(time) || time < 0 || time >= DAY_MINUTES)) throw new HttpError(400, 'Neplatný čas.');
-    let replaced = null;
-    if (body.replaces !== undefined) {
-      replaced = couple.plans.find((p) => p.id === body.replaces);
-      if (!replaced || replaced.status !== PROPOSED || replaced.by === member.id || replaced.answers?.[member.id]) {
-        throw new HttpError(409, 'Na tenhle návrh už odpovídat nejde.');
-      }
-    }
-    couple.plans = couple.plans.filter((p) => p.date >= dayKeyFromNow(-KEEP_PAST_DAYS)); // long-past plans go
-    if (couple.plans.some((p) => p.ideaId === idea.id && p.date === body.date && p.status !== DECLINED && p !== replaced)) {
-      throw new HttpError(409, 'Tohle už v kalendáři je.');
-    }
-    if (couple.plans.length >= MAX_PLANS) throw new HttpError(413, 'Plánů je už moc. Nějaké smaž.');
-    if (replaced) answerPlan(couple, replaced, member.id, DECLINED); // another date means "not this one"
-    const plan = { id: randomUUID(), ideaId: idea.id, text: idea.text, date: body.date, time, by: member.id, answers: {}, status: PROPOSED, at: new Date().toISOString() };
-    plan.status = planStatusFor(plan, couple.members);
-    couple.plans.push(plan);
-    store.save();
-    return sendJson(res, 201, { plan, couple: out(couple) });
-  }
-
-  // GET /api/couples/:code/calendar.ics: every agreed date night from today on, for a phone's calendar
-  if (parts.length === 4 && parts[3] === 'calendar.ics' && req.method === 'GET') {
-    ensureIdeas(couple);
-    const agreed = couple.plans
-      .filter((p) => p.status === ACCEPTED && p.date >= dayKeyFromNow(-1))
-      .sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? -1) - (b.time ?? -1));
-    return sendCalendar(res, agreed, couple, 'rande.ics');
-  }
-
-  // GET /api/couples/:code/plans/:id/calendar.ics: one agreed date night (only agreed ones go to a calendar)
-  if (parts.length === 6 && parts[3] === 'plans' && parts[5] === 'calendar.ics' && req.method === 'GET') {
-    ensureIdeas(couple);
-    const plan = couple.plans.find((p) => p.id === parts[4]);
-    if (!plan) throw new HttpError(404, 'Tenhle plán už tu není.');
-    if (plan.status !== ACCEPTED) throw new HttpError(409, 'Do kalendáře jdou jen domluvená rande.');
-    return sendCalendar(res, [plan], couple, `rande-${plan.date}.ics`);
-  }
-
-  // PUT /api/couples/:code/plans/:id  { memberId, answer: 'accepted' | 'declined' }: everyone but the proposer, once;
-  // more than half saying yes settles it
-  if (parts.length === 5 && parts[3] === 'plans' && req.method === 'PUT') {
-    const body = await readJson(req);
-    const member = memberOf(couple, body.memberId);
-    ensureIdeas(couple);
-    const plan = couple.plans.find((p) => p.id === parts[4]);
-    if (!plan) throw new HttpError(404, 'Tenhle návrh už tu není.');
-    if (plan.by === member.id) throw new HttpError(403, 'Na vlastní návrh odpovídají ostatní.');
-    if (plan.status !== PROPOSED || plan.answers?.[member.id]) throw new HttpError(409, 'Na tenhle návrh už je odpověď.');
-    if (body.answer !== ACCEPTED && body.answer !== DECLINED) throw new HttpError(400, 'Neplatná odpověď.');
-    answerPlan(couple, plan, member.id, body.answer);
-    store.save();
-    return sendJson(res, 200, { plan, couple: out(couple) });
-  }
-
-  // DELETE /api/couples/:code/plans/:id  { memberId }: either of them can take a plan off the calendar
-  if (parts.length === 5 && parts[3] === 'plans' && req.method === 'DELETE') {
-    memberOf(couple, (await readJson(req)).memberId);
-    ensureIdeas(couple);
-    if (!couple.plans.some((p) => p.id === parts[4])) throw new HttpError(404, 'Tenhle plán už tu není.');
-    couple.plans = couple.plans.filter((p) => p.id !== parts[4]);
-    store.save();
-    return sendJson(res, 200, { couple: out(couple) });
-  }
-
-  // PUT /api/couples/:code/members/:id/votes/:ideaId  { vote: 'yes' | 'no' | null }
-  if (parts.length === 7 && parts[3] === 'members' && parts[5] === 'votes' && req.method === 'PUT') {
-    const member = memberOf(couple, parts[4]);
-    ensureIdeas(couple);
-    const ideaId = parts[6];
-    if (!isStarterId(ideaId) && !couple.ideas.some((i) => i.id === ideaId)) throw new HttpError(404, 'Tenhle nápad už tu není.');
-    const { vote } = await readJson(req);
-    if (vote !== YES && vote !== NO && vote !== null) throw new HttpError(400, 'Neplatná volba.');
-    setVote(couple, member.id, ideaId, vote);
-    store.save();
-    return sendJson(res, 200, { votes: couple.votes[member.id] });
-  }
-
-  throw new HttpError(404, 'Nenalezeno.');
+  const found = spaceApi.match(req.method, parts.slice(3));
+  if (!found) throw new HttpError(404, 'Nenalezeno.');
+  return found.handler({ req, res, url, store, couples, couple, out, params: found.params });
 }
+
+// POST /api/couples  { name, kind?: 'couple' | 'group', title? }  or  { kind: 'double', from: coupleCode }
+async function createSpace({ req, res, store, couples, out }) {
+  const body = await readJson(req);
+  const kind = body.kind ?? COUPLE;
+  const base = { code: newCode(couples), createdAt: new Date().toISOString(), members: [], schedules: {}, ideas: [], votes: {}, plans: [] };
+  if (kind === DOUBLE) {
+    const from = coupleByCode(couples, body.from);
+    if (!from || kindOf(from) !== COUPLE) throw new HttpError(404, 'Váš pár jsme nenašli.');
+    actingMember(req, from, body.memberId); // only someone of that couple starts one for it
+    roomForDouble(from);
+    const double = { ...base, kind: DOUBLE, links: [from.code] };
+    delete double.schedules; // the schedules stay in the couples
+    linkCouple(double, from, couples);
+    syncDouble(double, couples);
+    couples[double.code] = double;
+    store.save();
+    return sendJson(res, 201, { couple: out(double) });
+  }
+  if (kind !== COUPLE && kind !== GROUP) throw new HttpError(400, 'Neznámý druh.');
+  const couple = kind === GROUP ? { ...base, kind: GROUP, title: cleanTitle(body.title) } : base;
+  const { member } = addMember(couple, body.name ?? req.user.name);
+  couples[couple.code] = couple;
+  store.save();
+  link(req, store, couple.code, member.id);
+  return sendJson(res, 201, { couple: out(couple), memberId: member.id });
+}
+
+/** Everything under /api/couples/:code. Each handler gets the request, the space and the `:name` parts of the path. */
+const spaceApi = createRouter();
+
+// GET /api/couples/:code: everything for its own people (their key); for anyone else only what joining needs
+spaceApi.add('GET', '', ({ req, res, store, couple, out }) => {
+  if (!readerOf(req, couple)) return sendJson(res, 200, { couple: preview(couple, store) });
+  ensureIdeas(couple);
+  return sendJson(res, 200, { couple: out(couple) });
+});
+
+// POST /api/couples/:code/calendar-link  { memberId, planId? }: a calendar file link that works for a few minutes.
+// A plain link can't carry the key, and the phone has to open the file itself to offer adding it.
+spaceApi.add('POST', 'calendar-link', async ({ req, res, couple }) => {
+  const body = await readJson(req);
+  actingMember(req, couple, body.memberId);
+  const file = body.planId === undefined
+    ? `/api/couples/${couple.code}/calendar.ics`
+    : `/api/couples/${couple.code}/plans/${encodeURIComponent(String(body.planId))}/calendar.ics`;
+  const until = Date.now() + LINK_MS;
+  return sendJson(res, 200, { url: `${file.slice(1)}?until=${until}&sig=${signLink(file, until)}` });
+});
+
+// POST /api/couples/:code/members  { name }
+spaceApi.add('POST', 'members', async ({ req, res, store, couple, out }) => {
+  // the body first: from here on nothing waits, so no other join can slip in between the checks and the adding
+  const body = await readJson(req);
+  if (couple.kind === DOUBLE) throw new HttpError(409, 'Do dvojitého rande se přidává celý pár, ne jednotlivci.');
+  const max = MAX_MEMBERS[kindOf(couple)];
+  if (couple.members.length >= max) {
+    throw new HttpError(409, kindOf(couple) === GROUP ? `Skupina už je plná (${max} lidí).` : 'Tenhle pár už má oba členy.');
+  }
+  // asked again, not req.memberships: that was read when the request came, maybe before another join of this account
+  if (store.memberships.of(req.user.id).some((m) => m.code === couple.code)) throw new HttpError(409, 'Už tu jsi.');
+  const { member } = addMember(couple, body.name ?? req.user.name);
+  settlePlans(couple);
+  store.save();
+  link(req, store, couple.code, member.id);
+  return sendJson(res, 201, { couple: out(couple), memberId: member.id });
+});
+
+// POST /api/couples/:code/members/:id/claim  { key? }: become someone nobody's account has yet. People from before
+// accounts prove it with the key their browser kept; people added without one (dev tools) need none
+spaceApi.add('POST', 'members/:id/claim', async ({ req, res, store, couple, out, params }) => {
+  const body = await readJson(req);
+  if (!claimWithKey(req, store, { code: couple.code, memberId: params.id, key: body.key })) {
+    throw new HttpError(409, 'Tohle jméno už patří jinému účtu, nebo jsi v tomhle páru už jako někdo jiný.');
+  }
+  return sendJson(res, 200, { couple: out(couple) });
+});
+
+// POST /api/couples/:code/couples  { code }: the second couple joins a double date
+spaceApi.add('POST', 'couples', async ({ req, res, store, couples, couple, out }) => {
+  if (couple.kind !== DOUBLE) throw new HttpError(404, 'Nenalezeno.');
+  const body = await readJson(req);
+  const other = coupleByCode(couples, body.code);
+  if (!other || kindOf(other) !== COUPLE) throw new HttpError(404, 'Takový pár neexistuje. Zkontroluj kód.');
+  actingMember(req, other, body.memberId); // a couple is joined by one of its own people
+  if (couple.links.includes(other.code)) throw new HttpError(409, 'Tenhle pár už tu je.');
+  if (couple.links.length >= 2) throw new HttpError(409, 'Dvojité rande už má oba páry.');
+  roomForDouble(other);
+  couple.links.push(other.code);
+  linkCouple(couple, other, couples);
+  syncDouble(couple, couples);
+  settlePlans(couple);
+  store.save();
+  return sendJson(res, 200, { couple: out(couple) });
+});
+
+// DELETE /api/couples/:code/couples  { memberId }: one's couple leaves the double date; the last one out ends it
+spaceApi.add('DELETE', 'couples', async ({ req, res, store, couples, couple }) => {
+  if (couple.kind !== DOUBLE) throw new HttpError(404, 'Nenalezeno.');
+  const body = await readJson(req);
+  const member = actingMember(req, couple, body.memberId);
+  const home = couples[member.from];
+  couple.links = couple.links.filter((c) => c !== member.from);
+  if (home) home.doubles = (home.doubles ?? []).filter((c) => c !== couple.code);
+  if (couple.links.length) syncDouble(couple, couples);
+  else delete couples[couple.code];
+  store.save();
+  return sendJson(res, 200, { left: true });
+});
+
+// PUT /api/couples/:code/members/:id/schedule  { slots, weekly, notes }
+spaceApi.add('PUT', 'members/:id/schedule', async ({ req, res, store, couples, couple, params }) => {
+  const member = actingMember(req, couple, params.id);
+  // in a double date, a week is still one's own: it is saved in one's couple
+  const home = couple.kind === DOUBLE ? couples[member.from] : couple;
+  home.schedules[member.id] = validateSchedule(await readJson(req));
+  store.save();
+  return sendJson(res, 200, { schedule: home.schedules[member.id] });
+});
+
+// POST /api/couples/:code/ideas  { memberId, text }: the author wants it, so it counts as their "yes"
+spaceApi.add('POST', 'ideas', async ({ req, res, store, couple, out }) => {
+  const body = await readJson(req);
+  const member = actingMember(req, couple, body.memberId);
+  const text = cleanIdea(body.text);
+  if (!text) throw new HttpError(400, 'Napiš nějaký nápad na rande.');
+  if (text.length > MAX_IDEA) throw new HttpError(400, `Nápad může mít nejvýš ${MAX_IDEA} znaků.`);
+  ensureIdeas(couple);
+  if (hasIdea(couple, text)) throw new HttpError(409, 'Tenhle nápad už tu je.');
+  if (couple.ideas.length >= MAX_IDEAS) throw new HttpError(413, 'Nápadů je už moc. Nějaké smaž.');
+  const idea = { id: randomUUID(), text, by: member.id, at: new Date().toISOString() };
+  couple.ideas.push(idea);
+  setVote(couple, member.id, idea.id, YES);
+  store.save();
+  return sendJson(res, 201, { idea, couple: out(couple) });
+});
+
+// DELETE /api/couples/:code/ideas/:id  { memberId }: only whoever added it
+spaceApi.add('DELETE', 'ideas/:id', async ({ req, res, store, couple, out, params }) => {
+  const member = actingMember(req, couple, (await readJson(req)).memberId);
+  ensureIdeas(couple);
+  const idea = couple.ideas.find((i) => i.id === params.id);
+  if (!idea) throw new HttpError(404, 'Tenhle nápad už tu není.');
+  if (idea.by !== member.id) throw new HttpError(403, 'Smazat ho může jen ten, kdo ho přidal.');
+  couple.ideas = couple.ideas.filter((i) => i !== idea);
+  for (const votes of Object.values(couple.votes)) delete votes[idea.id];
+  store.save();
+  return sendJson(res, 200, { couple: out(couple) });
+});
+
+// POST /api/couples/:code/plans  { memberId, ideaId, date, time?, replaces? }: propose a matched idea for a date;
+// `replaces` answers the partner's proposal with another date
+spaceApi.add('POST', 'plans', async ({ req, res, store, couple, out }) => {
+  const body = await readJson(req);
+  const member = actingMember(req, couple, body.memberId);
+  ensureIdeas(couple);
+  const idea = matchesOf(couple).find((i) => i.id === body.ideaId);
+  if (!idea) throw new HttpError(409, 'Tenhle nápad zatím nechce většina.');
+  if (typeof body.date !== 'string' || !DATE_KEY.test(body.date)) throw new HttpError(400, 'Vyber den.');
+  if (body.date < dayKeyFromNow(-1)) throw new HttpError(400, 'Tenhle den už byl.');
+  const time = body.time ?? null;
+  if (time !== null && (!Number.isInteger(time) || time < 0 || time >= DAY_MINUTES)) throw new HttpError(400, 'Neplatný čas.');
+  let replaced = null;
+  if (body.replaces !== undefined) {
+    replaced = couple.plans.find((p) => p.id === body.replaces);
+    if (!replaced || replaced.status !== PROPOSED || replaced.by === member.id || replaced.answers?.[member.id]) {
+      throw new HttpError(409, 'Na tenhle návrh už odpovídat nejde.');
+    }
+  }
+  couple.plans = couple.plans.filter((p) => p.date >= dayKeyFromNow(-KEEP_PAST_DAYS)); // long-past plans go
+  if (couple.plans.some((p) => p.ideaId === idea.id && p.date === body.date && p.status !== DECLINED && p !== replaced)) {
+    throw new HttpError(409, 'Tohle už v kalendáři je.');
+  }
+  const agreed = couple.plans.find((p) => p.date === body.date && p.status === ACCEPTED);
+  if (agreed) throw new HttpError(409, `Ten den už máte domluvené: ${agreed.text}.`);
+  if (couple.plans.length >= MAX_PLANS) throw new HttpError(413, 'Plánů je už moc. Nějaké smaž.');
+  if (replaced) answerPlan(couple, replaced, member.id, DECLINED); // another date means "not this one"
+  const plan = { id: randomUUID(), ideaId: idea.id, text: idea.text, date: body.date, time, by: member.id, answers: {}, status: PROPOSED, at: new Date().toISOString() };
+  plan.status = planStatusFor(plan, couple.members);
+  couple.plans.push(plan);
+  closeClashes(couple, plan);
+  store.save();
+  return sendJson(res, 201, { plan, couple: out(couple) });
+});
+
+// GET /api/couples/:code/calendar.ics: every agreed date night from today on, for a phone's calendar
+spaceApi.add('GET', 'calendar.ics', ({ req, res, url, couple }) => {
+  mayReadCalendar(req, url, couple);
+  ensureIdeas(couple);
+  const agreed = couple.plans
+    .filter((p) => p.status === ACCEPTED && p.date >= dayKeyFromNow(-1))
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? -1) - (b.time ?? -1));
+  return sendCalendar(res, agreed, couple, 'rande.ics');
+});
+
+// GET /api/couples/:code/plans/:id/calendar.ics: one agreed date night (only agreed ones go to a calendar)
+spaceApi.add('GET', 'plans/:id/calendar.ics', ({ req, res, url, couple, params }) => {
+  mayReadCalendar(req, url, couple);
+  ensureIdeas(couple);
+  const plan = couple.plans.find((p) => p.id === params.id);
+  if (!plan) throw new HttpError(404, 'Tenhle plán už tu není.');
+  if (plan.status !== ACCEPTED) throw new HttpError(409, 'Do kalendáře jdou jen domluvená rande.');
+  return sendCalendar(res, [plan], couple, `rande-${plan.date}.ics`);
+});
+
+// PUT /api/couples/:code/plans/:id  { memberId, answer: 'accepted' | 'declined' }: everyone but the proposer, once;
+// more than half saying yes settles it
+spaceApi.add('PUT', 'plans/:id', async ({ req, res, store, couple, out, params }) => {
+  const body = await readJson(req);
+  const member = actingMember(req, couple, body.memberId);
+  ensureIdeas(couple);
+  const plan = couple.plans.find((p) => p.id === params.id);
+  if (!plan) throw new HttpError(404, 'Tenhle návrh už tu není.');
+  if (plan.by === member.id) throw new HttpError(403, 'Na vlastní návrh odpovídají ostatní.');
+  if (plan.status !== PROPOSED || plan.answers?.[member.id]) throw new HttpError(409, 'Na tenhle návrh už je odpověď.');
+  if (body.answer !== ACCEPTED && body.answer !== DECLINED) throw new HttpError(400, 'Neplatná odpověď.');
+  answerPlan(couple, plan, member.id, body.answer);
+  store.save();
+  return sendJson(res, 200, { plan, couple: out(couple) });
+});
+
+// DELETE /api/couples/:code/plans/:id  { memberId }: either of them can take a plan off the calendar
+spaceApi.add('DELETE', 'plans/:id', async ({ req, res, store, couple, out, params }) => {
+  actingMember(req, couple, (await readJson(req)).memberId);
+  ensureIdeas(couple);
+  if (!couple.plans.some((p) => p.id === params.id)) throw new HttpError(404, 'Tenhle plán už tu není.');
+  couple.plans = couple.plans.filter((p) => p.id !== params.id);
+  store.save();
+  return sendJson(res, 200, { couple: out(couple) });
+});
+
+// PUT /api/couples/:code/members/:id/votes/:ideaId  { vote: 'yes' | 'no' | null }
+spaceApi.add('PUT', 'members/:id/votes/:ideaId', async ({ req, res, store, couple, params }) => {
+  const member = actingMember(req, couple, params.id);
+  ensureIdeas(couple);
+  const { ideaId } = params;
+  if (!isStarterId(ideaId) && !couple.ideas.some((i) => i.id === ideaId)) throw new HttpError(404, 'Tenhle nápad už tu není.');
+  const { vote } = await readJson(req);
+  if (vote !== YES && vote !== NO && vote !== null) throw new HttpError(400, 'Neplatná volba.');
+  setVote(couple, member.id, ideaId, vote);
+  store.save();
+  return sendJson(res, 200, { votes: couple.votes[member.id] });
+});
+
+// ---------------------------------------------------------------- dev tools (only with `npm run dev`)
+
+const RESETS = ['mine', 'votes', 'ideas', 'plans', 'schedules', 'all'];
+
+async function handleDev(req, res, url, store) {
+  const parts = url.pathname.split('/').filter(Boolean).slice(2); // after /api/dev
+  const found = devApi.match(req.method, parts);
+  if (!found) throw new HttpError(404, 'Nenalezeno.');
+  const { couples } = store.data;
+  // every /couples/:code endpoint needs that space
+  const space = () => {
+    const couple = couples[String(found.params.code).toUpperCase()];
+    if (!couple) throw new HttpError(404, 'Tenhle prostor neexistuje.');
+    return couple;
+  };
+  return found.handler({ req, res, store, couples, space });
+}
+
+const devApi = createRouter();
+
+// GET /api/dev  { enabled, couples }
+devApi.add('GET', '', ({ res, couples }) => sendJson(res, 200, { enabled: true, couples: Object.keys(couples).length }));
+
+// POST /api/dev/wipe: deletes every space
+devApi.add('POST', 'wipe', ({ res, store, couples }) => {
+  for (const code of Object.keys(couples)) delete couples[code];
+  store.save();
+  return sendJson(res, 200, { ok: true });
+});
+
+// POST /api/dev/couples/:code/test-member: adds a member called "Test" (or "Test 2", …)
+devApi.add('POST', 'couples/:code/test-member', ({ res, store, space }) => {
+  const couple = space();
+  if (couple.kind === DOUBLE) throw new HttpError(409, 'Do dvojitého rande se přidává celý pár.');
+  if (couple.members.length >= MAX_MEMBERS[kindOf(couple)]) throw new HttpError(409, 'Prostor už je plný.');
+  const taken = new Set(couple.members.map((m) => m.name.toLocaleLowerCase('cs')));
+  let name = 'Test';
+  for (let n = 2; taken.has(name.toLocaleLowerCase('cs')); n++) name = `Test ${n}`;
+  const { member } = addMember(couple, name);
+  settlePlans(couple);
+  store.save();
+  return sendJson(res, 201, { memberId: member.id, name });
+});
+
+// POST /api/dev/couples/:code/switch  { memberId }: this account becomes that person (if no other account is)
+devApi.add('POST', 'couples/:code/switch', async ({ req, res, store, couples, space }) => {
+  const couple = space();
+  if (couple.kind === DOUBLE) throw new HttpError(404, 'Tenhle prostor neexistuje.');
+  const { memberId } = await readJson(req);
+  memberOf(couple, memberId);
+  const owner = store.memberships.owner(couple.code, memberId);
+  if (owner && owner !== req.user.id) throw new HttpError(409, 'Tahle osoba patří jinému účtu.');
+  store.memberships.unlink(req.user.id, couple.code);
+  req.memberships.delete(couple.code);
+  link(req, store, couple.code, memberId);
+  return sendJson(res, 200, { couple: publicSpace(couple, couples, store, req) });
+});
+
+// POST /api/dev/couples/:code/others-accept  { memberId }: everyone else says yes to every open proposal
+devApi.add('POST', 'couples/:code/others-accept', async ({ req, res, store, space }) => {
+  const couple = space();
+  const { memberId } = await readJson(req);
+  ensureIdeas(couple);
+  let accepted = 0;
+  for (const plan of couple.plans) {
+    if (plan.status !== PROPOSED) continue;
+    for (const m of couple.members) {
+      if (m.id !== memberId && m.id !== plan.by && !plan.answers?.[m.id]) answerPlan(couple, plan, m.id, ACCEPTED);
+    }
+    if (plan.status === ACCEPTED) accepted++;
+  }
+  store.save();
+  return sendJson(res, 200, { accepted });
+});
+
+// POST /api/dev/couples/:code/others-yes  { memberId }: everyone else wants every idea (to try a match)
+devApi.add('POST', 'couples/:code/others-yes', async ({ req, res, store, space }) => {
+  const couple = space();
+  const { memberId } = await readJson(req);
+  ensureIdeas(couple);
+  for (const m of couple.members) {
+    if (m.id === memberId) continue;
+    for (const idea of allIdeas(couple)) setVote(couple, m.id, idea.id, YES);
+  }
+  store.save();
+  return sendJson(res, 200, { ok: true });
+});
+
+// POST /api/dev/couples/:code/reset  { what, memberId? }: clears part of one space; members stay
+devApi.add('POST', 'couples/:code/reset', async ({ req, res, store, space }) => {
+  const couple = space();
+  const { what, memberId } = await readJson(req);
+  if (!RESETS.includes(what)) throw new HttpError(400, 'Neznámý reset.');
+  const all = what === 'all';
+  if (what === 'mine') {
+    if (couple.votes) delete couple.votes[memberId];
+  }
+  if (what === 'votes' || all) couple.votes = {};
+  if (what === 'ideas' || all) {
+    couple.ideas = [];
+    couple.votes = {};
+    couple.plans = [];
+  }
+  if (what === 'plans' || all) couple.plans = [];
+  if ((what === 'schedules' || all) && couple.schedules) {
+    for (const id of Object.keys(couple.schedules)) couple.schedules[id] = emptySchedule();
+  }
+  store.save();
+  return sendJson(res, 200, { ok: true });
+});
 
 function memberOf(couple, id) {
   const member = couple.members.find((m) => m.id === id);
   if (!member) throw new HttpError(404, 'Tahle osoba v páru není.');
   return member;
+}
+
+// ---------------------------------------------------------------- who is who
+// An account is a person (member) in each of its couples and groups: the memberships table. In a double date
+// everyone is who they are in their own couple. Member ids are visible to everyone with the code; the session
+// is what proves who you are. Before accounts, each browser kept a secret key per person: only its hash stays
+// (keyHash), so those people can still be claimed into an account with the key (see claimWithKey).
+
+const keyDigest = (key) => createHash('sha256').update(String(key)).digest();
+
+/** Where a person's account link lives: the space itself, or in a double date the couple they came with. */
+const homeCode = (space, member) => (kindOf(space) === DOUBLE ? member.from : space.code);
+
+/** The member a request acts as: the id it names (or, without one, whoever the account is here). */
+function actingMember(req, space, id) {
+  const member = id === undefined ? readerOf(req, space) : memberOf(space, id);
+  if (!member || req.memberships?.get(homeCode(space, member)) !== member.id) {
+    throw new HttpError(403, 'Za tuhle osobu jednat nemůžeš.');
+  }
+  return member;
+}
+
+/** Who the signed-in account is in this space, if anyone. */
+function readerOf(req, space) {
+  return space.members.find((m) => req.memberships?.get(homeCode(space, m)) === m.id) ?? null;
+}
+
+function isClaimed(store, space, member) {
+  return Boolean(store.memberships.owner(homeCode(space, member), member.id));
+}
+
+/** The account becomes this person of a couple or group. */
+function link(req, store, code, memberId) {
+  store.memberships.link(req.user.id, code, memberId);
+  req.memberships.set(code, memberId);
+}
+
+/** { code, memberId, key }: claims a person nobody's account has, with their old key when they have one. */
+function claimWithKey(req, store, claim) {
+  if (!isPlainObject(claim)) return false;
+  const space = coupleByCode(store.data.couples, claim.code);
+  if (!space || kindOf(space) === DOUBLE || req.memberships.has(space.code)) return false;
+  const member = space.members.find((m) => m.id === claim.memberId);
+  if (!member || isClaimed(store, space, member)) return false;
+  if (member.keyHash) {
+    const given = typeof claim.key === 'string' ? claim.key : '';
+    if (!given || !timingSafeEqual(keyDigest(given), Buffer.from(member.keyHash, 'base64url'))) return false;
+  }
+  link(req, store, space.code, member.id);
+  return true;
+}
+
+/** What a space is called in the menu: its own title, or its people's names. */
+function spaceName(space) {
+  return space.title || space.members.map((m) => m.name).join(', ');
+}
+
+/** The account's couples and groups, and the double dates of its couples: [{ code, memberId, kind, name }]. */
+function spacesOf(req, store) {
+  const { couples } = store.data;
+  const out = [];
+  for (const [code, memberId] of req.memberships) {
+    const space = Object.hasOwn(couples, code) ? couples[code] : null;
+    if (!space?.members.some((m) => m.id === memberId)) continue;
+    out.push({ code, memberId, kind: kindOf(space), name: spaceName(space) });
+    for (const double of space.doubles ?? []) {
+      if (Object.hasOwn(couples, double)) out.push({ code: double, memberId, kind: DOUBLE, name: spaceName(couples[double]) });
+    }
+  }
+  return out;
+}
+
+/**
+ * For someone with the link who isn't one of its people: enough to join or say who they are (names, whether
+ * each has an account yet, whether there is room), none of the weeks, ideas, votes or plans.
+ */
+function preview(c, store) {
+  const double = kindOf(c) === DOUBLE;
+  return {
+    code: c.code,
+    kind: c.kind,
+    title: c.title,
+    preview: true,
+    me: null,
+    ...(double ? { pairs: c.links.length } : {}),
+    members: c.members.map((m) => ({
+      id: m.id,
+      name: m.name,
+      claimed: isClaimed(store, c, m),
+      ...(double ? { pair: c.links.indexOf(m.from) } : {}),
+    })),
+  };
+}
+
+// Calendar file links are signed with a secret that lives only as long as the process: they last minutes anyway.
+const LINK_SECRET = randomBytes(32);
+const signLink = (pathname, until) => createHmac('sha256', LINK_SECRET).update(`${pathname}\n${until}`).digest('base64url');
+
+/** A calendar file goes to the space's own people: signed in, or by a fresh link one of them asked for. */
+function mayReadCalendar(req, url, space) {
+  if (readerOf(req, space)) return;
+  const until = Number(url.searchParams.get('until'));
+  const sig = String(url.searchParams.get('sig') ?? '');
+  const want = signLink(url.pathname, until);
+  const ok = Number.isFinite(until) && until > Date.now() && sig.length === want.length && timingSafeEqual(Buffer.from(sig), Buffer.from(want));
+  if (!ok) throw new HttpError(403, 'Tenhle odkaz už neplatí. Otevři kalendář znovu z aplikace.');
+}
+
+/**
+ * What the browser gets: never a key hash, only whether each person has an account yet, and `me`: who the reader
+ * is here. A double date never names its couples' codes (they open each couple's own page): its people say only
+ * which couple they came with, as 0 or 1. The reader finds their own couple in /api/me.
+ */
+function publicSpace(c, couples, store, req) {
+  const mine = readerOf(req, c);
+  const claimed = (m) => isClaimed(store, c, m);
+  if (kindOf(c) !== DOUBLE) {
+    return { ...c, me: mine?.id ?? null, members: c.members.map(({ keyHash, ...m }) => ({ ...m, claimed: claimed(m) })) };
+  }
+  const { links, ...rest } = c;
+  const members = c.members.map(({ keyHash, from, ...m }) => ({ ...m, pair: links.indexOf(from), claimed: claimed({ ...m, from }) }));
+  return { ...rest, me: mine?.id ?? null, pairs: links.length, members, schedules: doubleSchedules(c, couples) };
 }
 
 /** Couples made before ideas existed get them on first use. */
@@ -490,29 +700,38 @@ function ensureIdeas(couple) {
     const other = couple.members.find((m) => m.id !== plan.by);
     if (other && plan.status !== PROPOSED) plan.answers[other.id] = plan.status;
   }
+  // plans made before "one date a day": an agreed date closes the open proposals of its day
+  for (const plan of couple.plans) closeClashes(couple, plan);
 }
 
 function answerPlan(couple, plan, memberId, answer) {
   plan.answers = { ...(plan.answers ?? {}), [memberId]: answer };
   plan.status = planStatusFor(plan, couple.members);
   if (plan.status !== PROPOSED) plan.answeredAt ??= new Date().toISOString();
+  closeClashes(couple, plan);
 }
 
 /** When people join, open proposals are counted again (a settled one stays settled). */
 function settlePlans(couple) {
   ensureIdeas(couple);
   for (const plan of couple.plans) if (plan.status === PROPOSED) plan.status = planStatusFor(plan, couple.members);
+  for (const plan of couple.plans) closeClashes(couple, plan);
+}
+
+/** One date a day: once a plan is agreed, the other open proposals for that day are off. */
+function closeClashes(couple, plan) {
+  if (plan.status !== ACCEPTED) return;
+  for (const other of couple.plans) {
+    if (other === plan || other.date !== plan.date || other.status !== PROPOSED) continue;
+    other.status = DECLINED;
+    other.clash = { id: plan.id, text: plan.text };
+    other.answeredAt ??= new Date().toISOString();
+  }
 }
 
 // ---------------------------------------------------------------- couples, friend groups and double dates
 
-const COUPLE = 'couple';
-const GROUP = 'group';
-const DOUBLE = 'double';
-const MAX_MEMBERS = { [COUPLE]: 2, [GROUP]: 8 };
 const MAX_TITLE = 60;
-
-const kindOf = (c) => c.kind ?? COUPLE;
 
 function coupleByCode(couples, value) {
   const key = String(value ?? '').trim().toUpperCase();
@@ -527,6 +746,10 @@ function cleanTitle(value) {
   return title;
 }
 
+function roomForDouble(couple) {
+  if ((couple.doubles ?? []).length >= MAX_DOUBLES) throw new HttpError(409, 'Už máte jedno dvojité rande. Nejdřív ho ukončete.');
+}
+
 /** A couple remembers its double dates, so its page can list them. */
 function linkCouple(double, couple, couples) {
   couple.doubles = [...new Set([...(couple.doubles ?? []), double.code])];
@@ -534,7 +757,7 @@ function linkCouple(double, couple, couples) {
 
 /** A double date's members are the people of its couples, each marked with where their week lives. */
 function syncDouble(double, couples) {
-  double.members = double.links.flatMap((code) => (couples[code]?.members ?? []).map((m) => ({ ...m, from: code })));
+  double.members = double.links.flatMap((code) => (couples[code]?.members ?? []).map(({ keyHash, ...m }) => ({ ...m, from: code })));
 }
 
 function doubleSchedules(double, couples) {
@@ -573,7 +796,7 @@ function addMember(couple, rawName) {
   const member = { id: randomUUID(), name, joinedAt: new Date().toISOString() };
   couple.members.push(member);
   couple.schedules[member.id] = { weekly: [], days: {}, weeklySet: false, curfew: { weekday: null, weekend: null } };
-  return member;
+  return { member };
 }
 
 const invalid = () => new HttpError(400, 'Neplatný rozvrh.');
@@ -647,6 +870,8 @@ async function readBody(req) {
 }
 
 async function readJson(req) {
+  // only JSON: a plain form or text body from another site never gets here
+  if (!(req.headers['content-type'] ?? '').startsWith('application/json')) throw new HttpError(415, 'Data musí být JSON.');
   const raw = await readBody(req);
   try {
     const body = JSON.parse(raw || '{}');

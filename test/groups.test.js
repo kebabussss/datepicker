@@ -2,6 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createApp, createStore } from '../src/app.js';
+import { call, signup } from './helpers.js';
 import { matchesOf, needed, planStatusFor } from '../public/ideas.js';
 
 let server;
@@ -15,8 +16,8 @@ before(async () => {
 
 after(() => server.close());
 
-const api = async (path, method = 'GET', body) => {
-  const res = await fetch(base + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+const api = async (path, method = 'GET', body, options) => {
+  const res = await call(base, path, method, body, options);
   return { status: res.status, body: await res.json() };
 };
 const dayKey = (offset) => {
@@ -46,8 +47,8 @@ test('more than half decides: both of a couple, 3 of 4, 3 of 5', () => {
 
 test('a friend group has a name and room for 8', async () => {
   const names = ['Anna', 'Bára', 'Cyril', 'Dan', 'Eva', 'Filip', 'Gábina', 'Honza'];
-  const { code } = await group(names);
-  const c = (await api(`/api/couples/${code}`)).body.couple;
+  const { code, ids } = await group(names);
+  const c = (await api(`/api/couples/${code}`, 'GET', undefined, { as: ids[0] })).body.couple;
   assert.equal(c.kind, 'group');
   assert.equal(c.title, 'Holky z gymplu');
   assert.equal(c.members.length, 8);
@@ -92,28 +93,34 @@ test('a double date links two couples; each week stays in its own couple', async
   const week = { weeklySet: true, days: {}, weekly: [{ day: 0, from: 480, to: 900, kind: 'busy', note: 'škola' }] };
   await api(`/api/couples/${a.couple.code}/members/${a.memberId}/schedule`, 'PUT', week);
 
-  assert.equal((await api('/api/couples', 'POST', { kind: 'double', from: 'NOPE2345' })).status, 404);
-  const made = await api('/api/couples', 'POST', { kind: 'double', from: a.couple.code });
+  assert.equal((await api('/api/couples', 'POST', { kind: 'double', from: 'NOPE2345', memberId: a.memberId })).status, 404);
+  assert.equal((await api('/api/couples', 'POST', { kind: 'double', from: a.couple.code, memberId: b.memberId })).status, 404, 'only for your own couple');
+  const made = await api('/api/couples', 'POST', { kind: 'double', from: a.couple.code, memberId: a.memberId });
   assert.equal(made.status, 201);
   const code = made.body.couple.code;
   assert.equal(made.body.couple.kind, 'double');
   assert.deepEqual(made.body.couple.members.map((m) => m.name), ['Anna', 'Tomáš']);
 
-  assert.equal((await api(`/api/couples/${code}/couples`, 'POST', { code: a.couple.code })).status, 409, 'already in');
-  const linked = await api(`/api/couples/${code}/couples`, 'POST', { code: b.couple.code.toLowerCase() });
+  assert.equal((await api(`/api/couples/${code}/couples`, 'POST', { code: a.couple.code, memberId: tomas })).status, 409, 'already in');
+  assert.equal((await api(`/api/couples/${code}/couples`, 'POST', { code: b.couple.code, memberId: b.memberId }, { stranger: true })).status, 403, 'joined only by its own people');
+  const linked = await api(`/api/couples/${code}/couples`, 'POST', { code: b.couple.code.toLowerCase(), memberId: b.memberId });
   assert.equal(linked.status, 200);
   const d = linked.body.couple;
-  assert.deepEqual(d.members.map((m) => [m.name, m.from]), [['Anna', a.couple.code], ['Tomáš', a.couple.code], ['Eva', b.couple.code], ['Petr', b.couple.code]]);
+  assert.deepEqual(d.members.map((m) => [m.name, m.pair]), [['Anna', 0], ['Tomáš', 0], ['Eva', 1], ['Petr', 1]]);
+  assert.equal(d.pairs, 2);
+  // the couples' own codes would open their private pages: a double date never shows them
+  const seen = JSON.stringify([(await api(`/api/couples/${code}`, 'GET', undefined, { as: petr })).body, (await api(`/api/couples/${code}`)).body]);
+  assert.ok(!seen.includes(a.couple.code) && !seen.includes(b.couple.code), 'no couple codes in a double date');
   assert.deepEqual(d.schedules[a.memberId].weekly.map((r) => r.note), ['škola'], "Anna's week comes from her couple");
 
-  const third = (await api('/api/couples', 'POST', { name: 'Zoe' })).body.couple.code;
-  assert.equal((await api(`/api/couples/${code}/couples`, 'POST', { code: third })).status, 409, 'two couples at most');
+  const zoe = (await api('/api/couples', 'POST', { name: 'Zoe' })).body;
+  assert.equal((await api(`/api/couples/${code}/couples`, 'POST', { code: zoe.couple.code, memberId: zoe.memberId })).status, 409, 'two couples at most');
   assert.equal((await api(`/api/couples/${code}/members`, 'POST', { name: 'Zoe' })).status, 409, 'no single people');
 
   // a week saved from the double date lands in the couple
   await api(`/api/couples/${code}/members/${petr}/schedule`, 'PUT', { ...week, weekly: [{ day: 4, from: 1080, to: 1440, kind: 'busy', note: 'směna' }] });
-  assert.equal((await api(`/api/couples/${b.couple.code}`)).body.couple.schedules[petr].weekly[0].note, 'směna');
-  assert.deepEqual((await api(`/api/couples/${a.couple.code}`)).body.couple.doubles, [code], 'a couple lists its double dates');
+  assert.equal((await api(`/api/couples/${b.couple.code}`, 'GET', undefined, { as: petr })).body.couple.schedules[petr].weekly[0].note, 'směna');
+  assert.deepEqual((await api(`/api/couples/${a.couple.code}`, 'GET', undefined, { as: tomas })).body.couple.doubles, [code], 'a couple lists its double dates');
 
   // four people: three must want it, three must agree
   for (const who of [a.memberId, tomas, b.memberId]) await api(`/api/couples/${code}/members/${who}/votes/s07`, 'PUT', { vote: 'yes' });
@@ -122,6 +129,15 @@ test('a double date links two couples; each week stays in its own couple', async
   const done = await api(`/api/couples/${code}/plans/${plan.id}`, 'PUT', { memberId: tomas, answer: 'accepted' });
   assert.equal(done.body.plan.status, 'accepted');
   assert.equal(done.body.couple.schedules[petr].weekly[0].note, 'směna', 'answers carry the schedules too');
+
+  // one double date at a time: leaving it frees the couple, and the last couple out ends it
+  assert.equal((await api('/api/couples', 'POST', { kind: 'double', from: a.couple.code, memberId: a.memberId })).status, 409, 'one at a time');
+  assert.equal((await api(`/api/couples/${code}/couples`, 'DELETE', { memberId: petr })).status, 200);
+  assert.deepEqual((await api(`/api/couples/${b.couple.code}`, 'GET', undefined, { as: petr })).body.couple.doubles, [], 'the couple that left is free');
+  assert.equal((await api(`/api/couples/${code}`, 'GET', undefined, { as: tomas })).body.couple.pairs, 1);
+  assert.equal((await api(`/api/couples/${code}/couples`, 'DELETE', { memberId: tomas })).status, 200);
+  assert.equal((await api(`/api/couples/${code}`)).status, 404, 'the last couple out ends it');
+  assert.equal((await api('/api/couples', 'POST', { kind: 'double', from: a.couple.code, memberId: a.memberId })).status, 201, 'then a new one can start');
 });
 
 test('plans made before groups keep their answers', async () => {
@@ -137,8 +153,50 @@ test('plans made before groups keep their answers', async () => {
   };
   const app = http.createServer(createApp(store));
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${app.address().port}/api/couples/OLDC2345/plans/p1`;
-  const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ memberId: 'b', answer: 'accepted' }) });
-  assert.equal((await res.json()).plan.status, 'accepted');
-  app.close();
+  try {
+    const old = `http://127.0.0.1:${app.address().port}`;
+    // people from before keys existed have no key: an account just claims them
+    const cookie = await signup(old, 'B');
+    assert.equal((await call(old, '/api/couples/OLDC2345/members/b/claim', 'POST', {}, { cookie })).status, 200);
+    const res = await call(old, '/api/couples/OLDC2345/plans/p1', 'PUT', { memberId: 'b', answer: 'accepted' }, { cookie });
+    assert.equal((await res.json()).plan.status, 'accepted');
+  } finally {
+    app.close();
+  }
+});
+
+/** Sends the headers now and the JSON body a moment later, so several requests are open at once. */
+function slowPost(path, body, cookie) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = http.request(base + path, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
+    }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.flushHeaders();
+    setTimeout(() => req.end(data), 100);
+  });
+}
+
+test('people joining at the same time never overfill a couple', async () => {
+  const { body } = await api('/api/couples', 'POST', { name: 'Anna' });
+  const cookies = await Promise.all([1, 2, 3].map(() => signup(base)));
+  const statuses = await Promise.all(cookies.map((c, i) => slowPost(`/api/couples/${body.couple.code}/members`, { name: `J${i}` }, c)));
+  assert.deepEqual(statuses.toSorted(), [201, 409, 409]);
+  const after = await api(`/api/couples/${body.couple.code}`, 'GET', undefined, { as: body.memberId });
+  assert.equal(after.body.couple.members.length, 2);
+});
+
+test('one account joining twice at once becomes one person, with nobody left unclaimed', async () => {
+  const { code, ids } = await group(['Eva']);
+  const cookie = await signup(base);
+  const statuses = await Promise.all(['Dup A', 'Dup B'].map((name) => slowPost(`/api/couples/${code}/members`, { name }, cookie)));
+  assert.deepEqual(statuses.toSorted(), [201, 409]);
+  const after = await api(`/api/couples/${code}`, 'GET', undefined, { as: ids[0] });
+  assert.equal(after.body.couple.members.length, 2);
+  assert.ok(after.body.couple.members.every((m) => m.claimed));
 });
