@@ -969,10 +969,41 @@ p.note {
   column-gap: 2rem;
 }
 
-/* two independent columns (Po–Čt, Pá–Ne): a tall day no longer stretches its neighbour */
-@media (min-width: 960px) {
-  .wk-days {
-    column-count: 2;
+/* one calm column, each typed time on a single line */
+.wk-days {
+  max-width: 46rem;
+}
+
+@media (min-width: 640px) {
+  .wk-day .range {
+    grid-template-columns: auto 7rem minmax(0, 1fr) auto;
+  }
+
+  .wk-day .range__times,
+  .wk-day .range .kind,
+  .wk-day .range .note,
+  .wk-day .range .remove {
+    grid-row: 1;
+  }
+
+  .wk-day .range__times {
+    grid-column: 1;
+  }
+
+  .wk-day .range .kind {
+    grid-column: 2;
+  }
+
+  .wk-day .range .note {
+    grid-column: 3;
+  }
+
+  .wk-day .range .remove {
+    grid-column: 4;
+  }
+
+  .wk-day .range__error {
+    grid-row: 2;
   }
 }
 
