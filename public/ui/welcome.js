@@ -33,7 +33,7 @@ export function welcomeCard() {
       'p',
       { class: 'muted' },
       ready.length
-        ? `${joinNames(ready)} už ${ready.length > 1 ? 'mají' : 'má'} týden vyplněný. Podle toho kalendář hned ukáže, kdy můžete ${everyone()}.`
+        ? `${joinNames(ready)} už ${ready.length > 1 ? 'mají' : 'má'} týden vyplněný. Jakmile vyplníš ty, kalendář hned ukáže, kdy můžete ${everyone()}.`
         : `Podle toho kalendář ukáže, kdy můžete ${everyone()}.`,
     ),
     h(
