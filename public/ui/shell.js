@@ -7,6 +7,7 @@ import { doubleCard } from './who.js';
 import { calendarCards } from './calendar.js';
 import { ideaCards, ideasCard, reducedMotion } from './ideas.js';
 import { announcePlanChanges, promptCards } from './plans.js';
+import { welcomeCard } from './welcome.js';
 
 const SPACE_KIND = { [GROUP]: 'Skupina', [DOUBLE]: 'Dvojité rande' };
 
@@ -97,7 +98,8 @@ export function renderCouple() {
   const tabs = tabsOf();
   if (!tabs.some((t) => t.id === view.tab)) view.tab = tabs[0].id;
   const panels = {
-    ideas: [inviteOpen() ? inviteCard() : null, ideasCard(), ideaCards()],
+    // someone who just joined sets their usual week first
+    ideas: [welcomeCard(), inviteOpen() ? inviteCard() : null, ideasCard(), ideaCards()],
     calendar: calendarCards(),
     // a double date just created: its invite stays here, so the link can be sent right away
     double: [view.doubleInvite ? inviteCard(DOUBLE, view.doubleInvite) : null, doubleCard()],

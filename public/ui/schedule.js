@@ -391,7 +391,11 @@ function setSaveState(v, state) {
   v.saveState = state;
   if (view !== v) return;
   // typing shows nothing; a finished save says so briefly, a failed one stays until it works
-  if (state === 'saved' && before !== 'saved') toast('Změny uloženy', 'saved', 1600);
+  // v.savedNote: what the next finished save says instead (once), e.g. what the saved week now shows
+  if (state === 'saved' && before !== 'saved') {
+    toast(v.savedNote ?? 'Změny uloženy', 'saved', v.savedNote ? 3200 : 1600);
+    v.savedNote = null;
+  }
   else if (state === 'error') toast('Nepodařilo se uložit – zkouším to znovu…', 'error', 0);
 }
 

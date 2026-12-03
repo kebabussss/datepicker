@@ -1,8 +1,8 @@
 // Keeps the app shell on the phone so the installed app opens without a connection.
 // Always network first: online you get the fresh files (and the login page when logged out); the copy is
 // only a fallback. Data (/api/), login and logout are never cached.
-const CACHE = 'shell-v4';
-const UI = ['core', 'pages', 'who', 'shell', 'schedule', 'calendar', 'ideas', 'plans'].map((name) => `/ui/${name}.js`);
+const CACHE = 'shell-v5';
+const UI = ['core', 'pages', 'who', 'shell', 'welcome', 'schedule', 'calendar', 'ideas', 'plans'].map((name) => `/ui/${name}.js`);
 const SHELL = ['/', '/styles.css', '/theme.js', '/app.js', '/planner.js', '/ideas.js', '/spaces.js', ...UI, '/favicon.svg'];
 
 self.addEventListener('install', (event) => {

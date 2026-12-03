@@ -20,8 +20,11 @@ The app is in Czech and called **Kebábkův date picker**.
   link to the other couple, who join with their couple's code. Each person's week comes from their own couple
   (editing it there or here is the same thing); ideas, matches and dates belong to the double date, by majority
   (3 of 4).
-- **Onboarding**: the first time you open your couple, a pop-up asks for your usual week and curfew ("Teď ne"
-  or Esc skips it, and it doesn't come back).
+- **Onboarding**: whoever starts a couple or group is asked for their usual week at the first match (*Po škole*,
+  *Víkendy*, *Kdykoliv* or *Nastavit přesně*, plus a curfew). Whoever joins through the link gets a **Vítej v
+  páru** card at the top of *Nápady* with the same choices and **Uložit**; it says whose weeks are already in,
+  so the calendar fills in at once. "Teď ne" hides it for good (on that device). A double date has none: everyone's
+  week comes from their own couple.
 - **Your usual week**: a card on the couple page holds when you usually can't. Type times
   per weekday ("8:00 – 15:00", "8", "1430" and "16.30" all work), choose **Nemůžu** (can't) or **Záleží**
   (depends) and add a note if you like. It repeats every week. Afterwards the card folds into one line
@@ -140,8 +143,8 @@ otherwise, because anyone can send those headers.
 - `public/index.html`, `public/app.js` and `public/styles.css` are the app, written in plain JavaScript with no
   build step. `app.js` only starts it; each part of the page is a module in `public/ui/`: `core.js` (state,
   elements, the API, toasts), `pages.js` (moving between pages, the landing page), `who.js`, `shell.js` (top bar,
-  tabs, invites), `schedule.js` (your week and saving it), `calendar.js`, `ideas.js` (swipe deck, matches) and
-  `plans.js`. A new file there also goes in the service worker's list (`public/sw.js`).
+  tabs, invites), `welcome.js` (a new member's first card), `schedule.js` (your week and saving it),
+  `calendar.js`, `ideas.js` (swipe deck, matches) and `plans.js`. A new file there also goes in the service worker's list (`public/sw.js`).
 - `public/planner.js` (scheduling), `public/ideas.js` (ideas and plans) and `public/spaces.js` (couple, group,
   double date) hold no DOM code and are shared by the browser, the server and the tests.
 

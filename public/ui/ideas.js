@@ -526,13 +526,13 @@ function matchHearts() {
 
 const matchSlots = () => suggestSlots(people(), { days: PLAN_DAYS, limit: 5, taken: takenDays() });
 
-// The first match asks for the usual week in one tap, so the suggested time fits.
-const SETUPS = [
+// The first match asks for the usual week in one tap, so the suggested time fits (and so does the welcome card).
+export const SETUPS = [
   { id: 'school', label: 'Po škole', hint: 've všední dny od 15:00', busy: { from: 8 * 60, to: 15 * 60, note: 'škola' } },
   { id: 'weekends', label: 'Víkendy', hint: 'jen sobota a neděle', busy: { from: 0, to: DAY_END, note: 'všední den' } },
   { id: 'any', label: 'Kdykoliv', hint: 'nic pravidelného', busy: null },
 ];
-const CURFEWS = [null, 21 * 60, 22 * 60, 23 * 60];
+export const CURFEWS = [null, 21 * 60, 22 * 60, 23 * 60];
 
 function setupView(state) {
   return [
@@ -559,23 +559,33 @@ function setupView(state) {
   ];
 }
 
-/** Save the tapped usual week, then show the suggestion it gives. */
-function applySetup(option) {
-  const m = view.matchDialog;
+/** Save a usual week picked from SETUPS (on school days, weekends, any time) and a curfew. */
+export function saveSetup(option, curfew) {
   const weekly = option.busy ? [0, 1, 2, 3, 4].map((day) => ({ day, ...option.busy, kind: BUSY })) : [];
   view.schedule.weekly = weekly;
-  view.schedule.curfew = { weekday: m.state.curfew, weekend: null };
+  view.schedule.curfew = { weekday: curfew, weekend: null };
   view.schedule.weeklySet = true;
   view.weeklyRows = null;
   scheduleSave();
-  Object.assign(m.state, { setup: false, slots: matchSlots(), index: 0 });
   refreshCalendar();
+}
+
+/** Save the tapped usual week, then show the suggestion it gives. */
+function applySetup(option) {
+  const m = view.matchDialog;
+  saveSetup(option, m.state.curfew);
+  Object.assign(m.state, { setup: false, slots: matchSlots(), index: 0 });
   drawMatch();
 }
 
 /** The detailed weekly form; the match waits in "Shody". */
 async function setupExactly() {
   await closeMatch();
+  goToWeekly();
+}
+
+/** The usual week's own form, in the calendar tab. */
+export function goToWeekly() {
   showTab('calendar', { scroll: false });
   openWeekly();
   document.getElementById('weekly')?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });

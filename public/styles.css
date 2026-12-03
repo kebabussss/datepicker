@@ -2890,3 +2890,43 @@ html:has(dialog.match-dialog[open]) {
   background: var(--accent);
   color: var(--accent-ink);
 }
+
+/* ------------------------------------------------------------ the welcome card: a new member's usual week */
+
+.welcome {
+  border-color: color-mix(in oklab, var(--accent) 25%, var(--line));
+  background:
+    radial-gradient(120% 70% at 0% 0%, color-mix(in oklab, var(--accent) 12%, transparent), transparent 70%),
+    var(--surface);
+}
+
+.welcome h2,
+.welcome p {
+  margin: 0;
+}
+
+.welcome__kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--accent);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.welcome__kicker .heart {
+  width: 16px;
+  height: 16px;
+}
+
+.welcome .match-setup__curfew {
+  margin-top: 0;
+}
+
+.setup-chip[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
