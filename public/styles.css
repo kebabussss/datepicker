@@ -1925,9 +1925,10 @@ p.note {
   }
 }
 
-/* ------------------------------------------------------------ onboarding dialog */
+/* ------------------------------------------------------------ dialogs: onboarding and the wheel */
 
-.onboarding {
+.onboarding,
+.sheet {
   width: min(720px, calc(100% - 32px));
   max-width: none;
   max-height: calc(100dvh - 32px);
@@ -1941,22 +1942,26 @@ p.note {
   overscroll-behavior: contain;
 }
 
-.onboarding::backdrop {
+.onboarding::backdrop,
+.sheet::backdrop {
   background: rgb(27 21 23 / 50%);
 }
 
 /* the page behind does not scroll while the dialog is open */
-html:has(dialog.onboarding[open]) {
+html:has(dialog.onboarding[open]),
+html:has(dialog.sheet[open]) {
   overflow: hidden;
 }
 
-.onboarding__content {
+.onboarding__content,
+.sheet__content {
   display: grid;
   gap: 0.75rem;
   padding: 1.5rem 1.25rem 0;
 }
 
-.onboarding__kicker {
+.onboarding__kicker,
+.sheet__kicker {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
@@ -1967,12 +1972,14 @@ html:has(dialog.onboarding[open]) {
   text-transform: uppercase;
 }
 
-.onboarding__kicker .heart {
+.onboarding__kicker .heart,
+.sheet__kicker .heart {
   width: 16px;
   height: 16px;
 }
 
-.onboarding h2 {
+.onboarding h2,
+.sheet h2 {
   font-size: 1.5rem;
   outline: none;
 }
@@ -1989,6 +1996,149 @@ html:has(dialog.onboarding[open]) {
   padding: 0.875rem 1.25rem max(0.875rem, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
   background: var(--surface);
+}
+
+/* ------------------------------------------------------------ wheel of fortune */
+
+.matches-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.idea-lists .matches-head h3 {
+  margin: 0;
+}
+
+.wheel-btn {
+  min-height: 40px;
+  padding: 0.375rem 0.875rem;
+  font-size: 0.875rem;
+}
+
+.wheel-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.wheel-dialog {
+  width: min(440px, calc(100% - 32px));
+}
+
+.wheel-dialog .sheet__content {
+  padding-bottom: 1.25rem;
+}
+
+.wheel {
+  position: relative;
+  width: min(100%, 320px);
+  aspect-ratio: 1;
+  margin: 0.75rem auto 0;
+}
+
+.wheel__face {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  box-shadow: 0 0 0 5px var(--surface), 0 0 0 6px var(--line), var(--shadow);
+}
+
+.wheel__disc {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform;
+}
+
+.wheel__face svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.wheel__slice {
+  transition: opacity 200ms ease;
+}
+
+.wheel__slice path {
+  stroke: var(--surface);
+  stroke-width: 1;
+}
+
+.wheel__slice text {
+  font-family: var(--sans);
+  font-weight: 600;
+  text-anchor: end;
+  dominant-baseline: central;
+}
+
+.tone-0 path { fill: var(--accent); }
+.tone-0 text { fill: var(--accent-ink); }
+.tone-1 path { fill: var(--accent-soft); }
+.tone-1 text { fill: var(--ink); }
+.tone-2 path { fill: var(--free-bg); }
+.tone-2 text { fill: var(--free-ink); }
+
+/* once it stops, the picked slice stays lit */
+.wheel__disc.has-pick .wheel__slice:not(.is-picked) {
+  opacity: 0.35;
+}
+
+.wheel__hub {
+  fill: var(--surface);
+  stroke: var(--line);
+}
+
+.wheel__pointer {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  width: 24px;
+  height: 28px;
+  translate: -50% 0;
+  background: var(--ink);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.wheel__result {
+  min-height: 1.75em;
+  margin-top: 0.5rem;
+  text-align: center;
+  font-size: 1.125rem;
+}
+
+.wheel__result strong {
+  display: inline-block;
+  color: var(--accent);
+  animation: wheel-reveal 240ms var(--ease-out);
+}
+
+@keyframes wheel-reveal {
+  from { opacity: 0; transform: translateY(6px) scale(0.97); }
+}
+
+.wheel__actions {
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.wheel__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wheel__result strong {
+    animation: fade-in 200ms ease;
+  }
 }
 
 /* ------------------------------------------------------------ agreed dates into a phone's calendar */

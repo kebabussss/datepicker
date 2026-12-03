@@ -17,8 +17,9 @@ The app is in Czech and called **Kebábkův date picker**.
   link to the other couple, who join with their couple's code. Each person's week comes from their own couple
   (editing it there or here is the same thing); ideas, matches and dates belong to the double date, by majority
   (3 of 4).
-- **Onboarding**: the first time you open your couple, a pop-up asks for your usual week and curfew ("Teď ne"
-  or Esc skips it, and it doesn't come back).
+- **Onboarding**: the first time you open your couple, whether you started it or joined through the link, a
+  pop-up asks for your usual week and curfew. Someone joining later is told whose weeks are already in, so the
+  calendar fills in as soon as theirs is. "Teď ne" or Esc skips it, and it doesn't come back.
 - **Your usual week**: a card on the couple page holds when you usually can't. Type times
   per weekday ("8:00 – 15:00", "8", "1430" and "16.30" all work), choose **Nemůžu** (can't) or **Záleží**
   (depends) and add a note if you like. It repeats every week. Afterwards the card folds into one line
@@ -35,6 +36,9 @@ The app is in Czech and called **Kebábkův date picker**.
   right (or ♥, or the right arrow key) for **Chci**, left for **Nechci**. Your partner's ideas come first, then
   16 starter ideas. An idea you add counts as your yes. When you both want the same idea it moves to **Shody**
   and the app says so. The last swipe can be undone, and ideas you turned down can be gone through again.
+- **Kolo štěstí** (wheel of fortune): with two or more matches that aren't on the calendar yet, a button next to
+  **Shody** opens a wheel of them. Spin it, and **Naplánovat** opens the "Do kalendáře" form for the idea it
+  picked. With reduced motion the wheel doesn't spin; it just shows the pick.
 - **Put a match on the calendar**: "Do kalendáře" on a match (or "Naplánovat sem nápad ze shod" on a day)
   proposes it for a date, with an optional time; the best days are offered. The partner gets a prompt at the top
   of the page saying whether the calendar shows you both free then, and answers **Jdu do toho**, **Jiný den**
@@ -86,7 +90,8 @@ reachable from the internet, so the password and cookie are not sent in the clea
   Content Security Policy. Only the fonts (Instrument Sans, DM Mono) come from Google Fonts.
 - `public/index.html`, `public/app.js` and `public/styles.css` are the app, written in plain JavaScript with no
   build step. Its first screen is where you create a couple or join one with a code.
-- `public/planner.js` is the scheduling logic (shared by the browser and the tests).
+- `public/planner.js` is the scheduling logic (shared by the browser and the tests); `public/ideas.js` holds the
+  ideas, votes and plans rules, and `public/wheel.js` the wheel's maths (where it stops, how slices are drawn).
 
 There are no accounts: anyone with a couple's link (and the password) can see and edit it, so treat the link
 like a password. See [Security](#security) for what that means in practice.

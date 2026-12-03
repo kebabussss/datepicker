@@ -7,6 +7,7 @@ import {
   ACCEPTED, DECLINED, MAX_IDEA, NO, PROPOSED, YES, activePlanFor, allIdeas, answersOf, deckFor, matchesOf, needed, plansOf, plansOn,
   voteOf, waitingOn,
 } from './ideas.js';
+import { labelSize, sliceAt, sliceLabel, slicePath, sliceTone, spinTarget } from './wheel.js';
 
 const app = document.getElementById('app');
 
@@ -471,6 +472,7 @@ function leaveCouple() {
   clearInterval(view.pollTimer);
   clearTimeout(view.saveTimer);
   view.onboarding?.remove();
+  view.wheel?.dialog.remove();
   view = null;
   toast(null);
 }
@@ -1891,7 +1893,15 @@ function ideaLists() {
   const fresh = new Set(matches.filter((i) => !view.knownMatches.has(i.id)).map((i) => i.id));
   view.knownMatches = matchIds;
 
-  const out = [h('h3', null, 'Shody')];
+  const spinnable = wheelIdeas();
+  const out = [
+    h(
+      'div',
+      { class: 'matches-head' },
+      h('h3', null, 'Shody'),
+      spinnable.length >= 2 ? h('button', { type: 'button', class: 'btn wheel-btn', onclick: openWheel }, wheelIcon(), 'Kolo štěstí') : null,
+    ),
+  ];
   if (!others().length) {
     out.push(h('p', { class: 'muted small' }, kindOf(view.couple) === COUPLE ? 'Shody uvidíš, až se připojí tvůj protějšek a začne swipovat.' : 'Shody uvidíš, až se připojí ostatní a začnou swipovat.'));
   } else if (!matches.length) {
@@ -1992,6 +2002,161 @@ function refreshIdeas(force = false) {
   if (!force && shown === drawn && Boolean(view.lastSwipe) === Boolean(deckEl.querySelector('.undo'))) return;
   deckEl.replaceChildren();
   append(deckEl, deckView());
+}
+
+// ---------------------------------------------------------------- wheel of fortune: let chance pick a match
+
+const SPIN_MS = 4200;
+const WHEEL_R = 96;
+
+/** Matches that are not on the calendar yet: the ones worth leaving to chance. */
+const wheelIdeas = () => matchesOf(view.couple).filter((i) => !activePlanFor(view.couple, i.id, todayKey()));
+
+function wheelIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'wheel-icon');
+  for (const [tag, attrs] of [
+    ['circle', { cx: 12, cy: 12, r: 9 }],
+    ['path', { d: 'M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4' }],
+  ]) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  }
+  return svg;
+}
+
+/** The face: a turning disc (one wedge and one label per idea, slice 0 from the top clockwise) and a still hub. */
+function wheelFace(ideas) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const make = (tag, attrs, text) => {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    if (text) el.textContent = text;
+    return el;
+  };
+  const svg = make('svg', { viewBox: '-100 -100 200 200', 'aria-hidden': 'true' });
+  // it turns inside the svg, so its square box never reaches past the face
+  const disc = make('g', { class: 'wheel__disc' });
+  const slice = 360 / ideas.length;
+  ideas.forEach((idea, i) => {
+    const g = make('g', { class: `wheel__slice tone-${sliceTone(i, ideas.length)}`, 'data-index': i });
+    g.append(make('path', { d: slicePath(i, ideas.length, WHEEL_R) }));
+    // the label runs from the hub out along the slice's middle
+    g.append(make('text', { x: WHEEL_R - 8, y: 0, transform: `rotate(${(i + 0.5) * slice - 90})`, 'font-size': labelSize(ideas.length) }, sliceLabel(idea.text, ideas.length)));
+    disc.append(g);
+  });
+  svg.append(disc, make('circle', { class: 'wheel__hub', r: 14 }));
+  return { svg, disc };
+}
+
+function openWheel() {
+  if (view.wheel) return;
+  const ideas = wheelIdeas();
+  if (ideas.length < 2) return;
+  const dialog = h('dialog', { class: 'sheet wheel-dialog', 'aria-labelledby': 'wheel-h' });
+  const { svg, disc } = wheelFace(ideas);
+  const result = h('p', { class: 'wheel__result', role: 'status' });
+  const actions = h('div', { class: 'actions wheel__actions' });
+  view.wheel = { dialog, disc, result, actions, ideas, angle: 0, spinning: null, picked: null };
+  append(dialog, [
+    h(
+      'div',
+      { class: 'sheet__content' },
+      h('p', { class: 'sheet__kicker' }, heart(), 'Kolo štěstí'),
+      h('h2', { id: 'wheel-h', tabindex: -1 }, 'Nemůžete se rozhodnout? Ať vybere kolo.'),
+      h('p', { class: 'muted' }, `Na kole jsou vaše shody, které ještě nejsou v kalendáři (${ideas.length}).`),
+      h('div', { class: 'wheel' }, h('div', { class: 'wheel__face' }, svg), h('span', { class: 'wheel__pointer', 'aria-hidden': 'true' })),
+      result,
+      actions,
+    ),
+  ]);
+  drawWheelActions();
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault(); // Esc: close with the animation
+    closeWheel();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.querySelector('.wheel__actions .primary')?.focus();
+  animateDialog(dialog, true);
+}
+
+function drawWheelActions() {
+  const w = view.wheel;
+  w.actions.replaceChildren();
+  const picked = w.picked && w.ideas[w.picked.index];
+  // the buttons keep one row and "Zavřít" its own, so the dialog does not jump when the result arrives
+  append(w.actions, [
+    h(
+      'div',
+      { class: 'wheel__buttons' },
+      picked ? h('button', { type: 'button', class: 'btn primary go', onclick: () => planPicked(picked) }, 'Naplánovat') : null,
+      h('button', { type: 'button', class: picked ? 'btn' : 'btn primary', disabled: Boolean(w.spinning), onclick: spinWheel }, picked ? 'Točit znovu' : 'Roztočit'),
+    ),
+    h('button', { type: 'button', class: 'link muted-link', onclick: () => closeWheel() }, 'Zavřít'),
+  ]);
+}
+
+function spinWheel() {
+  const w = view.wheel;
+  if (!w || w.spinning) return;
+  const index = crypto.getRandomValues(new Uint32Array(1))[0] % w.ideas.length;
+  const offset = crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32 * 2 - 1;
+  const reduce = reducedMotion();
+  const target = spinTarget(w.angle, index, w.ideas.length, { turns: reduce ? 0 : 5, offset });
+  w.picked = null;
+  w.result.textContent = '';
+  w.disc.classList.remove('has-pick');
+  w.disc.querySelector('.is-picked')?.classList.remove('is-picked');
+  const from = `rotate(${w.angle}deg)`;
+  w.angle = target;
+  w.disc.style.transform = `rotate(${target}deg)`; // where it rests once the animation ends
+  w.spinning = reduce
+    ? w.disc.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 200, easing: 'ease' })
+    : w.disc.animate([{ transform: from }, { transform: `rotate(${target}deg)` }], { duration: SPIN_MS, easing: EASE_OUT });
+  drawWheelActions();
+  const v = view;
+  w.spinning.finished
+    .then(() => {
+      if (view !== v || v.wheel !== w) return;
+      w.spinning = null;
+      w.picked = { index: sliceAt(target, w.ideas.length) };
+      w.disc.classList.add('has-pick');
+      w.disc.querySelector(`[data-index="${w.picked.index}"]`)?.classList.add('is-picked');
+      w.result.replaceChildren('Padlo: ', h('strong', null, w.ideas[w.picked.index].text));
+      drawWheelActions();
+      w.actions.querySelector('.primary')?.focus();
+    })
+    .catch(() => {}); // closed mid-spin
+}
+
+/** The picked idea goes to the matches list with its "Do kalendáře" form open. */
+function planPicked(idea) {
+  closeWheel(() => {
+    view.planning = idea.id;
+    refreshIdeas(true);
+    document.querySelector('#idea-lists .plan-form')?.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    focusIn('#idea-lists .plan-form');
+  });
+}
+
+function closeWheel(after) {
+  const v = view;
+  const w = v?.wheel;
+  if (!w || w.closing) return;
+  w.closing = true;
+  w.spinning?.cancel();
+  animateDialog(w.dialog, false).then(() => {
+    w.dialog.close();
+    w.dialog.remove();
+    if (view !== v) return;
+    v.wheel = null;
+    after?.();
+  });
 }
 
 // ---------------------------------------------------------------- plans: matched ideas on the calendar
