@@ -1162,6 +1162,7 @@ function weeklyEditor({ inDialog = false } = {}) {
 // ---------------------------------------------------------------- onboarding
 
 const onboardedKey = () => `onboarded:${view.code}:${view.meId}`;
+const KICKER = { [COUPLE]: 'Vítej v páru', [GROUP]: 'Vítej ve skupině', [DOUBLE]: 'Vítej na dvojitém rande' };
 
 /** The first visit to a couple: a dialog asks for the usual week and the curfew (once; "Teď ne" counts). */
 function maybeOnboard() {
@@ -1184,13 +1185,17 @@ function drawOnboarding() {
   const content = document.getElementById('onboarding-content');
   if (!content) return;
   content.replaceChildren();
+  // someone who joins later: the others' weeks are already in, so their calendar fills in as soon as this one is
+  const ready = others().filter((m) => view.couple.schedules[m.id]?.weeklySet).map((m) => m.name);
   append(content, [
-    h('p', { class: 'onboarding__kicker' }, heart(), 'Vítej v páru'),
+    h('p', { class: 'onboarding__kicker' }, heart(), KICKER[kindOf(view.couple)]),
     h('h2', { id: 'onboarding-h', tabindex: -1 }, `Ahoj ${me().name}, jaký máš běžný týden?`),
     h(
       'p',
       { class: 'muted' },
-      `Napiš, kdy obvykle nemůžeš (škola, práce, trénink) a do kolika musíš být doma. Kalendář z toho pozná, kdy můžete ${everyone()}. Všechno půjde později změnit.`,
+      ready.length
+        ? `${joinNames(ready)} už ${ready.length > 1 ? 'mají' : 'má'} týden vyplněný. Napiš, kdy obvykle nemůžeš (škola, práce, trénink) a do kolika musíš být doma, a kalendář hned ukáže, kdy můžete ${everyone()}. Všechno půjde později změnit.`
+        : `Napiš, kdy obvykle nemůžeš (škola, práce, trénink) a do kolika musíš být doma. Kalendář z toho pozná, kdy můžete ${everyone()}. Všechno půjde později změnit.`,
     ),
     weeklyEditor({ inDialog: true }),
   ]);
