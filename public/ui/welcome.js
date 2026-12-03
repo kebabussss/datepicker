@@ -6,6 +6,7 @@ import { me } from './pages.js';
 import { CURFEWS, SETUPS, goToWeekly, reducedMotion, saveSetup } from './ideas.js';
 
 const KICKER = { [COUPLE]: 'Vítej v páru', [GROUP]: 'Vítej ve skupině' };
+const STARTER_KICKER = 'Tvůj týden';
 const doneKey = () => `welcomed:${view.code}:${view.meId}`;
 
 /**
@@ -26,14 +27,14 @@ export function welcomeCard() {
   const card = h(
     'section',
     { class: 'card welcome stack', id: 'welcome', 'aria-labelledby': 'welcome-h' },
-    h('p', { class: 'welcome__kicker' }, heart(), KICKER[kindOf(view.couple)]),
+    h('p', { class: 'welcome__kicker' }, heart(), view.couple.members[0]?.id === view.meId ? STARTER_KICKER : KICKER[kindOf(view.couple)]),
     h('h2', { id: 'welcome-h' }, `Ahoj ${me().name}, kdy obvykle můžeš?`),
     h(
       'p',
       { class: 'muted' },
       ready.length
-        ? `${joinNames(ready)} už ${ready.length > 1 ? 'mají' : 'má'} týden vyplněný. Vyber, jak to máš ty, a kalendář hned ukáže, kdy můžete ${everyone()}.`
-        : `Vyber, jak to obvykle máš, a kalendář ukáže, kdy můžete ${everyone()}.`,
+        ? `${joinNames(ready)} už ${ready.length > 1 ? 'mají' : 'má'} týden vyplněný. Kalendář hned ukáže, kdy můžete ${everyone()}.`
+        : `Kalendář pak ukáže, kdy můžete ${everyone()}.`,
     ),
     h(
       'div',
@@ -68,7 +69,6 @@ export function welcomeCard() {
       h('button', { type: 'button', class: 'btn primary go', disabled: !state.setup, onclick: save }, 'Uložit'),
       h('button', { type: 'button', class: 'link muted-link', onclick: () => close() }, 'Teď ne'),
     ),
-    h('p', { class: 'small muted' }, 'Přesné časy po dnech změníš kdykoli v Kalendáři.'),
   );
   return card;
 }
