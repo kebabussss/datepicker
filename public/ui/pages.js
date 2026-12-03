@@ -11,6 +11,7 @@ import { flushOnLeave } from './schedule.js';
 import { refreshCalendar } from './calendar.js';
 import { refreshIdeas, setLocalVote } from './ideas.js';
 import { refreshPlans } from './plans.js';
+import { dropWheel } from './wheel.js';
 
 /** Moves to another page of the app without reloading it. */
 export function go(path, { replace = false } = {}) {
@@ -238,6 +239,7 @@ function openCouple(code) {
 function leaveCouple() {
   if (!view) return;
   flushOnLeave();
+  dropWheel();
   clearInterval(view.pollTimer);
   clearTimeout(view.saveTimer);
   setView(null);

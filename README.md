@@ -41,6 +41,9 @@ The app is in Czech and called **Kebábkův date picker**.
   right (or ♥, or the right arrow key) for **Chci**, left for **Nechci**. Your partner's ideas come first, then
   16 starter ideas. An idea you add counts as your yes. When you both want the same idea it moves to **Shody**
   and the app says so. The last swipe can be undone, and ideas you turned down can be gone through again.
+- **Kolo štěstí** (wheel of fortune): with two or more matches that aren't on the calendar yet, a button next to
+  **Shody** opens a wheel of them. Spin it, and **Naplánovat** opens the match screen for the idea it picked,
+  with the soonest time you can all make. With reduced motion the wheel doesn't turn round; it just shows the pick.
 - **Put a match on the calendar**: "Do kalendáře" on a match (or "Naplánovat sem nápad ze shod" on a day)
   proposes it for a date, with an optional time; the best days are offered. The partner gets a prompt at the top
   of the page saying whether the calendar shows you both free then, and answers **Jdu do toho**, **Jiný den**
@@ -144,9 +147,10 @@ otherwise, because anyone can send those headers.
   build step. `app.js` only starts it; each part of the page is a module in `public/ui/`: `core.js` (state,
   elements, the API, toasts), `pages.js` (moving between pages, the landing page), `who.js`, `shell.js` (top bar,
   tabs, invites), `welcome.js` (a new member's first card), `schedule.js` (your week and saving it),
-  `calendar.js`, `ideas.js` (swipe deck, matches) and `plans.js`. A new file there also goes in the service worker's list (`public/sw.js`).
-- `public/planner.js` (scheduling), `public/ideas.js` (ideas and plans) and `public/spaces.js` (couple, group,
-  double date) hold no DOM code and are shared by the browser, the server and the tests.
+  `calendar.js`, `ideas.js` (swipe deck, matches), `wheel.js` (Kolo štěstí) and `plans.js`. A new file there
+  also goes in the service worker's list (`public/sw.js`).
+- `public/planner.js` (scheduling), `public/ideas.js` (ideas and plans), `public/spaces.js` (couple, group,
+  double date) and `public/wheel.js` (where the wheel stops, how its slices are drawn) hold no DOM code and are shared by the browser, the server and the tests.
 
 ## Security
 

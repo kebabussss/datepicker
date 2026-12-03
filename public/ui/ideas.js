@@ -13,6 +13,7 @@ import { showTab } from './shell.js';
 import { animateDialog, openWeekly, scheduleSave } from './schedule.js';
 import { refreshCalendar, selectDay } from './calendar.js';
 import { focusIn, planForm, planWhenInline, refreshAll, takenDays, todayKey } from './plans.js';
+import { openWheel, wheelIcon, wheelIdeas } from './wheel.js';
 
 const DECK_SHOWN = 3; // cards drawn in the stack
 export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -295,7 +296,15 @@ function ideaLists() {
   const fresh = new Set(matches.filter((i) => !view.knownMatches.has(i.id)).map((i) => i.id));
   view.knownMatches = matchIds;
 
-  const out = [h('h2', { id: 'matches-h' }, 'Shody')];
+  const spinnable = wheelIdeas();
+  const out = [
+    h(
+      'div',
+      { class: 'matches-head' },
+      h('h2', { id: 'matches-h' }, 'Shody'),
+      spinnable.length >= 2 ? h('button', { type: 'button', class: 'btn wheel-btn', onclick: openWheel }, wheelIcon(), 'Kolo štěstí') : null,
+    ),
+  ];
   if (!others().length) {
     out.push(h('p', { class: 'muted small' }, kindOf(view.couple) === COUPLE ? 'Shody uvidíš, až se připojí tvůj protějšek a začne swipovat.' : 'Shody uvidíš, až se připojí ostatní a začnou swipovat.'));
   } else if (!matches.length) {
@@ -490,7 +499,7 @@ function queueMatch(idea) {
   }, reducedMotion() ? 50 : 380);
 }
 
-function showMatch(idea) {
+export function showMatch(idea) {
   const v = view;
   const state = { idea, slots: matchSlots(), index: 0, busy: false, setup: !view.schedule?.weeklySet, curfew: null };
   const dialog = h('dialog', { class: 'match-dialog', 'aria-labelledby': 'match-h' });

@@ -2,8 +2,8 @@
 // Always network first: online you get the fresh files (and the login page when logged out); the copy is
 // only a fallback. Data (/api/), login and logout are never cached.
 const CACHE = 'shell-v5';
-const UI = ['core', 'pages', 'who', 'shell', 'welcome', 'schedule', 'calendar', 'ideas', 'plans'].map((name) => `/ui/${name}.js`);
-const SHELL = ['/', '/styles.css', '/theme.js', '/app.js', '/planner.js', '/ideas.js', '/spaces.js', ...UI, '/favicon.svg'];
+const UI = ['core', 'pages', 'who', 'shell', 'welcome', 'schedule', 'calendar', 'ideas', 'wheel', 'plans'].map((name) => `/ui/${name}.js`);
+const SHELL = ['/', '/styles.css', '/theme.js', '/app.js', '/planner.js', '/ideas.js', '/spaces.js', '/wheel.js', ...UI, '/favicon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).catch(() => {}));
