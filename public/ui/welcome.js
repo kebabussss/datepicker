@@ -9,13 +9,13 @@ const KICKER = { [COUPLE]: 'Vítej v páru', [GROUP]: 'Vítej ve skupině' };
 const doneKey = () => `welcomed:${view.code}:${view.meId}`;
 
 /**
- * For whoever joined (the one who started the space gets the question at the first match instead), until their week
- * is set or they say "Teď ne". A double date is left out: everyone's week comes from their own couple.
+ * For everyone in the space, the starter included, until their week is set or they say "Teď ne" (the first match still
+ * asks once more if it is not set by then). A double date is left out: everyone's week comes from their own couple.
  */
 function shown() {
   const c = view.couple;
   return Boolean(
-    view.meId && view.schedule && !view.schedule.weeklySet && kindOf(c) !== DOUBLE && c.members[0]?.id !== view.meId && !storage.get(doneKey()),
+    view.meId && view.schedule && !view.schedule.weeklySet && kindOf(c) !== DOUBLE && !storage.get(doneKey()),
   );
 }
 

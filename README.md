@@ -20,10 +20,10 @@ The app is in Czech and called **Kebábkův date picker**.
   link to the other couple, who join with their couple's code. Each person's week comes from their own couple
   (editing it there or here is the same thing); ideas, matches and dates belong to the double date, by majority
   (3 of 4).
-- **Onboarding**: whoever starts a couple or group is asked for their usual week at the first match (*Po škole*,
-  *Víkendy*, *Kdykoliv* or *Nastavit přesně*, plus a curfew). Whoever joins through the link gets a **Vítej v
-  páru** card at the top of *Nápady* with the same choices and **Uložit**; it says whose weeks are already in,
-  so the calendar fills in at once. "Teď ne" hides it for good (on that device). A double date has none: everyone's
+- **Onboarding**: everyone in a couple or group, the starter included, gets a **Vítej v páru** card at the top of
+  *Nápady* asking for their usual week (*Po škole*, *Víkendy*, *Kdykoliv* or *Nastavit přesně*, plus a curfew) with
+  **Uložit**; it says whose weeks are already in, so the calendar fills in at once. "Teď ne" hides it for good (on
+  that device), and the first match asks once more if the week is still empty. A double date has none: everyone's
   week comes from their own couple.
 - **Your usual week**: a card on the couple page holds when you usually can't. Type times
   per weekday ("8:00 – 15:00", "8", "1430" and "16.30" all work), choose **Nemůžu** (can't) or **Záleží**
